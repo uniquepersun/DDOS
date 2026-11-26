@@ -1,0 +1,27 @@
+// All tunables in one place. Override with env vars, e.g. SHIELD_PORT=8081.
+const num = (k, d) => (process.env[k] !== undefined ? Number(process.env[k]) : d);
+const str = (k, d) => process.env[k] ?? d;
+
+export const config = {
+  proxyPort: num("SHIELD_PORT", 8080),
+  dashboardPort: num("DASHBOARD_PORT", 8000),
+  upstreams: str("UPSTREAMS", "127.0.0.1:9001,127.0.0.1:9002").split(","),
+  dbPath: str("DB_PATH", "data/shield.db"),
+  logDir: str("LOG_DIR", "data/logs"),
+  // Demo mode trusts X-Forwarded-For so a single laptop can simulate a botnet. Turn off in production.
+  trustXff: str("TRUST_XFF", "1") === "1",
+  allowlist: str("ALLOWLIST", "").split(",").filter(Boolean),
+  serverLocation: { name: str("SERVER_CITY", "Bengaluru"), lat: num("SERVER_LAT", 12.97), lng: num("SERVER_LNG", 77.59) },
+  detector: {
+    windowMs: num("WINDOW_MS", 5000),
+    ipLimit: num("IP_LIMIT", 60), // requests per window before an IP is blocked
+    softLimit: num("SOFT_LIMIT", 25), // per-IP limit while under attack (429 above it)
+    maxConnsPerIp: num("MAX_CONNS_PER_IP", 40),
+    blockTtlMs: num("BLOCK_TTL_MS", 60000),
+    maxBlockTtlMs: num("MAX_BLOCK_TTL_MS", 600000),
+    calmMs: num("CALM_MS", 10000), // quiet time before leaving under-attack mode
+    globalRps: num("GLOBAL_RPS", 300),
+  },
+  headerTimeoutMs: num("HEADER_TIMEOUT_MS", 4000),
+  bodyTimeoutMs: num("BODY_TIMEOUT_MS", 5000),
+};
