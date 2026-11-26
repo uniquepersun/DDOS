@@ -4,6 +4,7 @@ import { createLogger } from "./logger.js";
 import { createMetrics } from "./metrics.js";
 import { createDetector } from "./detector.js";
 import { createMl } from "./ml.js";
+import { createFirewall } from "./firewall.js";
 import { startProxy } from "./proxy.js";
 import { startApi } from "./api.js";
 
@@ -11,10 +12,12 @@ const log = createLogger("shield");
 const db = openDb();
 const metrics = createMetrics();
 const writer = createRequestWriter(db);
+const fw = createFirewall({ enabled: process.env.NFT === "1", log });
 const ml = createMl({ db, file: config.modelPath });
 const detector = createDetector({
   ml, cfg: config.detector, metrics, db, allowlist: config.allowlist,
-  onBlock: (ip, ttl) => log("warn", "ip blocked", { ip, ttl }),
+  onBlock: (ip, ttl) => { fw.block(ip, ttl); log("warn", "ip blocked", { ip, ttl }); },
+  onUnblock: (ip) => fw.unblock(ip),
 });
 setInterval(() => detector.tick(), 1000);
 const proxy = startProxy({ detector, metrics, writer, log });
