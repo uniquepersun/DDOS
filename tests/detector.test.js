@@ -138,3 +138,16 @@ test("bursts repeating every 10 s raise a periodic_spike alert", () => {
   expect(det.state.periodic?.lag).toBe(10);
   expect(metrics.recent(500).some((e) => e.kind === "alert" && e.rule === "periodic_spike")).toBe(true);
 });
+
+test("ML scorer blocks a repetitive client that stays under the rate limit, and spares a varied one", async () => {
+  const { createMl } = await import("../shield/src/ml.js");
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const db = openDb(":memory:");
+  const c = { ...cfg, ipLimit: 60, mlThreshold: 0.8, mlMinReqs: 15 };
+  const d = createDetector({ cfg: c, metrics: createMetrics({ now }), db, now, ml: createMl({ db, file: "/nonexistent", now }) });
+  let bot;
+  for (let i = 0; i < 40; i++) { clock.t += 20; bot = d.check(req("9.9.9.9", "/login")); }
+  expect(bot).toMatchObject({ action: "block", rule: "ml_anomaly" });
+  for (let i = 0; i < 30; i++) { clock.t += 150; expect(d.check(req("8.8.8.8", "/p/" + i)).action).toBe("allow"); }
+});

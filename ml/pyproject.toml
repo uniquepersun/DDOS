@@ -1,0 +1,5 @@
+[project]
+name = "shield-ml"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = []  # stdlib only: keeps the Raspberry Pi install trivial

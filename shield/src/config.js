@@ -6,6 +6,7 @@ export const config = {
   proxyPort: num("SHIELD_PORT", 8080),
   dashboardPort: num("DASHBOARD_PORT", 8000),
   upstreams: str("UPSTREAMS", "127.0.0.1:9001,127.0.0.1:9002").split(","),
+  modelPath: str("MODEL_PATH", "data/model.json"),
   dbPath: str("DB_PATH", "data/shield.db"),
   logDir: str("LOG_DIR", "data/logs"),
   // Demo mode trusts X-Forwarded-For so a single laptop can simulate a botnet. Turn off in production.
@@ -25,6 +26,8 @@ export const config = {
     blockTtlMs: num("BLOCK_TTL_MS", 60000),
     maxBlockTtlMs: num("MAX_BLOCK_TTL_MS", 600000),
     calmMs: num("CALM_MS", 10000), // quiet time before leaving under-attack mode
+    mlThreshold: num("ML_THRESHOLD", 0.8), // anomaly score above which an IP is blocked
+    mlMinReqs: num("ML_MIN_REQS", 15), // ignore IPs with fewer requests in the window
     globalRps: num("GLOBAL_RPS", 300),
   },
   headerTimeoutMs: num("HEADER_TIMEOUT_MS", 4000),

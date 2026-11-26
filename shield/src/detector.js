@@ -1,4 +1,5 @@
 import { locate } from "./geo.js";
+import { features } from "./ml.js";
 import { subnetOf, topShare, ewma, periodicSpike } from "./rules.js";
 
 /**
@@ -6,7 +7,7 @@ import { subnetOf, topShare, ewma, periodicSpike } from "./rules.js";
  * second for housekeeping (expiring blocks, switching mode, closing incidents).
  * Time is injected so tests can drive it with a fake clock.
  */
-export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlock = () => {}, onUnblock = () => {}, allowlist = [] }) {
+export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlock = () => {}, onUnblock = () => {}, allowlist = [], ml = null }) {
   const win = new Map(); // ip -> { times: number[], paths: Map<path,count>, ua }
   const blocks = new Map(); // ip -> { rule, detail, createdAt, expiresAt, ttlMs, strikes, id }
   const strikes = new Map(); // ip -> past block count (drives escalating TTL)
@@ -202,10 +203,20 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
 
       if (w.times.length > cfg.ipLimit) {
         block(ip, "ip_rate", `${w.times.length} requests in ${cfg.windowMs / 1000}s (limit ${cfg.ipLimit})`, w.times[0]);
+        ml?.learn(ip, features(w.times, w.reqs, cfg), 1); // rule verdicts are the training labels
         return { action: "block", rule: "ip_rate" };
       }
-      if (state.mode === "under_attack" && w.times.length > cfg.softLimit) return { action: "limit", rule: "soft_limit" };
-      return { action: "allow" };
+      let mlScore;
+      if (ml && w.times.length >= (cfg.mlMinReqs ?? 15)) {
+        const v = features(w.times, w.reqs, cfg);
+        mlScore = ml.score(v);
+        if (mlScore > (cfg.mlThreshold ?? 0.8)) {
+          block(ip, "ml_anomaly", `anomaly score ${mlScore.toFixed(2)} at ${w.times.length} requests/window`, w.times[0]);
+          return { action: "block", rule: "ml_anomaly", mlScore };
+        }
+      }
+      if (state.mode === "under_attack" && w.times.length > cfg.softLimit) return { action: "limit", rule: "soft_limit", mlScore };
+      return { action: "allow", mlScore };
     },
 
     tick() {
@@ -216,6 +227,12 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
         if (!w.times.length) win.delete(ip);
       }
       crossClientRules(t);
+      if (ml) {
+        ml.reload();
+        // sample calm, unblocked clients as the "normal" class so the model does not only see attackers
+        if (state.mode === "normal" && tickN % 5 === 0)
+          for (const [ip, w] of win) if (w.times.length >= 5 && !blocks.has(ip)) ml.learn(ip, features(w.times, w.reqs, cfg), 0, "calm");
+      }
       // periodic bursts (e.g. a spike every N seconds) look unnatural: check the last 2 minutes every 5 s
       if (++tickN % 5 === 0 && t - lastPeriodicAlert > 60000) {
         const hit = periodicSpike(metrics.seriesLast(120).map((b) => b.total));
