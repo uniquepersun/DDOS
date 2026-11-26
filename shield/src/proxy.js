@@ -12,6 +12,7 @@ const STALE_MS = 60000;
 export function startProxy({ cfg = config, detector, metrics, writer, log }) {
   const upstreams = cfg.upstreams.map((addr) => ({ addr, healthy: true }));
   const cache = new Map();
+  const conns = new Map(); // peer ip -> open connection count
   let rr = 0;
 
   async function pollHealth() {
@@ -132,16 +133,41 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     done(res.status);
   }
 
+  function stall(socket, st, kind) {
+    if (st.handled && kind === "slowloris") return;
+    metrics.recordSlow();
+    detector.slow(st.ip, kind);
+    metrics.emit({ kind: "slow", ip: st.ip, rule: kind });
+    st.handled = true;
+    socket.terminate();
+  }
+
   const server = Bun.listen({
     hostname: "0.0.0.0",
     port: cfg.proxyPort,
     socket: {
       open(socket) {
-        socket.data = { buf: new Uint8Array(0), handled: false, ip: socket.remoteAddress };
+        const ip = socket.remoteAddress;
+        // blocked peers are dropped before any bytes are read (cheapest possible rejection)
+        if (detector.isBlocked(ip)) {
+          metrics.recordBlockedConn();
+          return socket.terminate();
+        }
+        const n = (conns.get(ip) ?? 0) + 1;
+        conns.set(ip, n);
+        if (n > cfg.detector.maxConnsPerIp && !detector.allowed(ip)) {
+          detector.connFlood(ip, n);
+          metrics.recordBlockedConn();
+          return socket.terminate();
+        }
+        const st = { buf: new Uint8Array(0), handled: false, ip, counted: true, timer: null };
+        // slowloris defence: headers must arrive within headerTimeoutMs
+        st.timer = setTimeout(() => stall(socket, st, "slowloris"), cfg.headerTimeoutMs);
+        socket.data = st;
       },
       data(socket, chunk) {
         const st = socket.data;
-        if (st.handled) return;
+        if (!st || st.handled) return;
         const merged = new Uint8Array(st.buf.length + chunk.length);
         merged.set(st.buf);
         merged.set(chunk, st.buf.length);
@@ -161,14 +187,27 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
         }
         const len = Math.min(Number(req.headers["content-length"] ?? 0) || 0, MAX_BODY);
         const bodyStart = headEnd + 4;
-        if (st.buf.length - bodyStart < len) return; // wait for the rest of the body
+        clearTimeout(st.timer);
+        if (st.buf.length - bodyStart < len) {
+          // slow POST defence: the body must also arrive in time
+          st.timer = setTimeout(() => stall(socket, st, "slow_post"), cfg.bodyTimeoutMs);
+          return;
+        }
+        clearTimeout(st.timer);
         st.handled = true;
         handle(socket, st.ip, req, st.buf.subarray(bodyStart, bodyStart + len)).catch((e) => {
           log("error", "proxy handler failed", { err: String(e) });
           try { socket.end(); } catch {}
         });
       },
-      close() {},
+      close(socket) {
+        const st = socket.data;
+        if (!st?.counted) return;
+        clearTimeout(st.timer);
+        const n = (conns.get(st.ip) ?? 1) - 1;
+        if (n <= 0) conns.delete(st.ip);
+        else conns.set(st.ip, n);
+      },
       error(_s, e) { log("debug", "socket error", { err: String(e) }); },
     },
   });
