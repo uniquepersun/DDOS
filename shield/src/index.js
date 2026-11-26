@@ -4,6 +4,7 @@ import { createLogger } from "./logger.js";
 import { createMetrics } from "./metrics.js";
 import { createDetector } from "./detector.js";
 import { startProxy } from "./proxy.js";
+import { startApi } from "./api.js";
 
 const log = createLogger("shield");
 const db = openDb();
@@ -15,5 +16,6 @@ const detector = createDetector({
 });
 setInterval(() => detector.tick(), 1000);
 const proxy = startProxy({ detector, metrics, writer, log });
+const api = startApi({ cfg: config, db, metrics, detector, proxy, log });
 
-process.on("SIGINT", () => { writer.close(); proxy.stop(); process.exit(0); });
+process.on("SIGINT", () => { writer.close(); proxy.stop(); api.stop(); process.exit(0); });

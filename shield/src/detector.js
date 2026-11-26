@@ -157,6 +157,21 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     unblock,
     allowed: (ip) => allow.has(ip),
 
+    /** Demo helper: release every block, forget windows and leave attack mode. */
+    reset() {
+      for (const ip of [...blocks.keys()]) unblock(ip, "reset");
+      win.clear();
+      strikes.clear();
+      slowHits.clear();
+      baseline.clear();
+      state.lastTrigger = 0;
+      if (state.incident) {
+        saveIncident(now());
+        state.incident = null;
+      }
+      setMode("normal");
+    },
+
     /** A connection from `ip` timed out while sending headers/body. Repeated timeouts => slow attack. */
     slow(ip, kind) {
       if (allow.has(ip) || blocks.has(ip)) return;

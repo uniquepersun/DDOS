@@ -1,0 +1,104 @@
+import { join, normalize } from "node:path";
+
+const STATIC_DIR = join(import.meta.dir, "../../dashboard");
+const json = (data, init) => Response.json(data, { headers: { "cache-control": "no-store" }, ...init });
+
+/** Dashboard server: JSON API, Server-Sent-Events stream and static files, on its own port. */
+export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null, log }) {
+  const startedAt = Date.now();
+  const q = {
+    incidents: db.query("SELECT * FROM incidents ORDER BY id DESC LIMIT 20"),
+    blocks: db.query("SELECT * FROM blocks ORDER BY id DESC LIMIT 50"),
+    requests: db.query("SELECT ts, ip, method, path, status, latency_ms, verdict, rule, ml_score FROM requests ORDER BY id DESC LIMIT ?"),
+    attackCount: db.query("SELECT COUNT(*) AS n FROM incidents"),
+    flaggedCount: db.query("SELECT COUNT(DISTINCT ip) AS n FROM blocks"),
+    totalLogged: db.query("SELECT COUNT(*) AS n FROM requests"),
+  };
+
+  function snapshot() {
+    const inc = detector.state.incident;
+    return {
+      now: Date.now(),
+      uptimeMs: Date.now() - startedAt,
+      counters: metrics.counters,
+      rps: metrics.rps(3),
+      latency: metrics.latencyStats(),
+      mode: detector.state.mode,
+      incident: inc ? { id: inc.id, types: [...inc.types], startedAt: inc.startedAt, blockedIps: inc.blockedIps.size, peakRps: inc.peakRps } : null,
+      surgePaths: detector.state.surgePaths,
+      activeBlocks: detector.blocks().length,
+      uniqueAttacks: q.attackCount.get().n,
+      flaggedIps: q.flaggedCount.get().n,
+      totalLogged: q.totalLogged.get().n,
+      upstreams: proxy.upstreams.map((u) => ({ addr: u.addr, healthy: u.healthy })),
+      ml: getMl(),
+    };
+  }
+
+  async function staticFile(pathname) {
+    const rel = pathname === "/" ? "index.html" : pathname === "/attack" ? "attack.html" : pathname.slice(1);
+    const full = normalize(join(STATIC_DIR, rel));
+    if (!full.startsWith(STATIC_DIR)) return new Response("forbidden", { status: 403 });
+    const f = Bun.file(full);
+    return (await f.exists()) ? new Response(f) : new Response("not found", { status: 404 });
+  }
+
+  function stream(req) {
+    let unsub, timer, flush;
+    const body = new ReadableStream({
+      start(controller) {
+        const enc = new TextEncoder();
+        const send = (event, data) => controller.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        send("snapshot", { ...snapshot(), series: metrics.seriesLast(120), recent: metrics.recent(80) });
+        let batch = [];
+        unsub = metrics.subscribe((e) => {
+          if (batch.length < 200) batch.push(e); // cap per flush so a flood cannot flood the browser
+        });
+        flush = setInterval(() => {
+          if (batch.length) {
+            send("events", batch);
+            batch = [];
+          }
+        }, 250);
+        timer = setInterval(() => send("stats", { ...snapshot(), series: metrics.seriesLast(2) }), 1000);
+        req.signal.addEventListener("abort", () => this.cancel());
+      },
+      cancel() {
+        unsub?.();
+        clearInterval(timer);
+        clearInterval(flush);
+      },
+    });
+    return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" } });
+  }
+
+  const server = Bun.serve({
+    port: cfg.dashboardPort,
+    idleTimeout: 0,
+    async fetch(req) {
+      const url = new URL(req.url);
+      const p = url.pathname;
+      if (p === "/api/stats") return json(snapshot());
+      if (p === "/api/series") return json(metrics.seriesLast(Number(url.searchParams.get("n") ?? 120)));
+      if (p === "/api/stream") return stream(req);
+      if (p === "/api/blocks") return json({ active: detector.blocks(), history: q.blocks.all() });
+      if (p === "/api/incidents") return json(q.incidents.all());
+      if (p === "/api/requests") return json(q.requests.all(Math.min(Number(url.searchParams.get("limit") ?? 100), 500)));
+      if (p === "/api/info") {
+        const host = req.headers.get("host")?.split(":")[0] ?? "localhost";
+        return json({ host, proxyPort: cfg.proxyPort, dashboardPort: cfg.dashboardPort, server: cfg.serverLocation, trustXff: cfg.trustXff, limits: cfg.detector });
+      }
+      if (p === "/api/unblock" && req.method === "POST") {
+        const { ip } = await req.json();
+        return json({ ok: detector.unblock(ip, "manual") });
+      }
+      if (p === "/api/reset" && req.method === "POST") {
+        detector.reset();
+        return json({ ok: true });
+      }
+      return staticFile(p);
+    },
+  });
+  log("info", "dashboard listening", { port: cfg.dashboardPort });
+  return { stop: () => server.stop(true) };
+}
