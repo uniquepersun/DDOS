@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shield Live</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hero">
+  <svg class="ring" viewBox="0 0 400 400" aria-hidden="true">
+    <defs><path id="spiral" d="M200,200 m-190,0 a190,190 0 1,1 380,0 a190,190 0 1,1 -380,0"/></defs>
+    <text><textPath href="#spiral" id="ringText"></textPath></text>
+  </svg>
+  <div class="hero-body">
+    <div id="modePill" class="pill normal">NORMAL</div>
+    <div id="heroCount" class="big">0</div>
+    <div class="label">requests blocked</div>
+    <div id="incidentLine" class="sub">All quiet.</div>
+  </div>
+</header>
+
+<main>
+  <section class="tiles">
+    <div class="tile"><b id="tRps">0</b><span>req/s</span></div>
+    <div class="tile"><b id="tServed">0</b><span>served</span></div>
+    <div class="tile"><b id="tAttacks">0</b><span>incidents</span></div>
+    <div class="tile"><b id="tFlagged">0</b><span>IPs flagged</span></div>
+    <div class="tile"><b id="tBlocks">0</b><span>active blocks</span></div>
+    <div class="tile"><b id="tLat">0</b><span>avg ms · p95 <i id="tP95">0</i></span></div>
+  </section>
+
+  <section class="card wide"><h2>Traffic (last 2 min)</h2><canvas id="chart" height="160"></canvas>
+    <div class="legend"><i class="dot ok"></i>served <i class="dot bad"></i>blocked</div></section>
+
+  <section class="card globe"><h2>Block origins</h2><div id="globe"></div></section>
+
+  <section class="card"><h2>Upstreams</h2><ul id="ups" class="plain"></ul>
+    <button id="reset" class="btn">Reset demo state</button></section>
+
+  <section class="card"><h2>Active blocks</h2>
+    <table><thead><tr><th>IP</th><th>Rule</th><th>Expires</th><th></th></tr></thead><tbody id="blocks"></tbody></table></section>
+
+  <section class="card"><h2>Incidents</h2>
+    <table><thead><tr><th>#</th><th>Rules</th><th>Peak rps</th><th>Detect</th><th>Recover</th></tr></thead><tbody id="incidents"></tbody></table></section>
+
+  <section class="card wide"><h2>Live feed</h2><ul id="feed" class="feed"></ul></section>
+</main>
+<script src="vendor/globe.gl.min.js"></script>
+<script src="app.js" type="module"></script>
+</body>
+</html>
