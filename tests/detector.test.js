@@ -106,3 +106,20 @@ test("flash crowd (same UA, varied pages, modest rate) is NOT blocked", () => {
   det.tick();
   expect(det.blocks().length).toBe(0);
 });
+
+test("endpoint surge versus learned baseline triggers under-attack mode", () => {
+  const clock = { t: 9_000_000 };
+  const now = () => clock.t;
+  const det = createDetector({ cfg: { ...cfg, surgeMin: 100, surgeFactor: 5, ipLimit: 1000 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now });
+  // calm traffic teaches the baseline for /api/search (about 10 requests per window)
+  for (let w = 0; w < 5; w++) {
+    for (let i = 0; i < 10; i++) det.check({ ip: `10.0.${i}.1`, path: "/api/search", ua: "u" });
+    det.tick();
+    clock.t += 1000;
+  }
+  expect(det.state.mode).toBe("normal");
+  for (let host = 0; host < 10; host++) for (let i = 0; i < 20; i++) det.check({ ip: `10.1.${host}.1`, path: "/api/search", ua: `u${host}` });
+  det.tick();
+  expect(det.state.mode).toBe("under_attack");
+  expect(det.state.surgePaths[0].path).toBe("/api/search");
+});

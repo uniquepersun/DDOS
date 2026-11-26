@@ -1,5 +1,5 @@
 import { locate } from "./geo.js";
-import { subnetOf, topShare } from "./rules.js";
+import { subnetOf, topShare, ewma, periodicSpike } from "./rules.js";
 
 /**
  * Detection engine. `check()` is called for every request and returns a verdict; `tick()` runs once a
@@ -12,7 +12,11 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   const strikes = new Map(); // ip -> past block count (drives escalating TTL)
   const slowHits = new Map(); // ip -> timestamps of timed-out (slowloris / slow POST) connections
   const allow = new Set(allowlist);
-  const state = { mode: "normal", incident: null, lastTrigger: 0 };
+  const baseline = new Map(); // path -> EWMA of requests per window in normal times
+  const state = { mode: "normal", incident: null, lastTrigger: 0, surgePaths: [], periodic: null };
+  const surgeAnnounced = new Set();
+  let tickN = 0;
+  let lastPeriodicAlert = 0;
 
   const qInsertBlock = db.query("INSERT INTO blocks (ip, rule, detail, created_at, expires_at, ttl_ms, strikes) VALUES (?,?,?,?,?,?,?)");
   const qReleaseBlock = db.query("UPDATE blocks SET released_at = ? WHERE id = ?");
@@ -49,6 +53,31 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     for (const [net, s] of subnets) {
       if (s.total > cfg.subnetLimit && s.ips.length >= 3) {
         for (const ip of s.ips) if (win.get(ip).times.length >= 5) block(ip, "subnet_rate", `${net}: ${s.total} requests from ${s.ips.length} hosts in window`, win.get(ip).times[0]);
+      }
+    }
+
+    // 3) sudden surge on a single endpoint compared with what that endpoint normally gets
+    const perPath = new Map();
+    for (const [ip, w] of win) for (const p of w.reqs) {
+      const e = perPath.get(p) ?? { n: 0, ips: new Set() };
+      e.n++;
+      e.ips.add(ip);
+      perPath.set(p, e);
+    }
+    state.surgePaths = [];
+    for (const [path, e] of perPath) {
+      const base = baseline.get(path) ?? 0;
+      if (e.n > Math.max(cfg.surgeMin, cfg.surgeFactor * base) && e.ips.size >= 3) {
+        state.surgePaths.push({ path, count: e.n, baseline: Math.round(base), ips: e.ips.size });
+        openIncident("endpoint_surge");
+        setMode("under_attack");
+        if (!surgeAnnounced.has(path)) {
+          surgeAnnounced.add(path);
+          metrics.emit({ kind: "alert", rule: "endpoint_surge", detail: `${path}: ${e.n} requests/window from ${e.ips.size} hosts (normal ~${Math.round(base)})` });
+        }
+      } else {
+        surgeAnnounced.delete(path);
+        if (state.mode === "normal") baseline.set(path, ewma(base || undefined, e.n)); // only learn from calm traffic
       }
     }
 
