@@ -74,3 +74,35 @@ test("connection flood blocks the address", () => {
   d.connFlood("8.8.8.8", 99);
   expect(d.blocks()[0].rule).toBe("conn_flood");
 });
+
+test("hosts in one /24 are blocked together (IP range rule)", () => {
+  const { d } = setup();
+  const c = { ...cfg, subnetLimit: 60 };
+  const clock = { t: 5_000_000 };
+  const now = () => clock.t;
+  const det = createDetector({ cfg: c, metrics: createMetrics({ now }), db: openDb(":memory:"), now });
+  for (let host = 1; host <= 5; host++) for (let i = 0; i < 15; i++) det.check(req(`198.51.100.${host}`, `/p${i}`));
+  expect(det.blocks().length).toBe(0); // each host is under the per-IP limit
+  det.tick();
+  expect(det.blocks().map((b) => b.rule)).toEqual(Array(5).fill("subnet_rate"));
+});
+
+test("botnet profile: many hosts, same UA, one endpoint", () => {
+  const { d, clock } = setup();
+  const cfg2 = { ...cfg, fpMinIps: 6, fpMinReqs: 90 };
+  const now = () => clock.t;
+  const det = createDetector({ cfg: cfg2, metrics: createMetrics({ now }), db: openDb(":memory:"), now });
+  for (let host = 1; host <= 8; host++) for (let i = 0; i < 12; i++) det.check({ ip: `${host}.9.9.9`, path: "/api/search", ua: "evilbot/1.0" });
+  det.tick();
+  expect(det.blocks().length).toBe(8);
+  expect(det.blocks()[0].rule).toBe("botnet_profile");
+});
+
+test("flash crowd (same UA, varied pages, modest rate) is NOT blocked", () => {
+  const { clock } = setup();
+  const now = () => clock.t;
+  const det = createDetector({ cfg: { ...cfg, fpMinIps: 6, fpMinReqs: 90 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now });
+  for (let host = 1; host <= 12; host++) for (let i = 0; i < 12; i++) det.check({ ip: `${host}.8.8.8`, path: `/page${i}`, ua: "Mozilla/5.0 Chrome" });
+  det.tick();
+  expect(det.blocks().length).toBe(0);
+});

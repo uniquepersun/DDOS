@@ -1,4 +1,5 @@
 import { locate } from "./geo.js";
+import { subnetOf, topShare } from "./rules.js";
 
 /**
  * Detection engine. `check()` is called for every request and returns a verdict; `tick()` runs once a
@@ -6,7 +7,7 @@ import { locate } from "./geo.js";
  * Time is injected so tests can drive it with a fake clock.
  */
 export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlock = () => {}, onUnblock = () => {}, allowlist = [] }) {
-  const win = new Map(); // ip -> { times: number[] }
+  const win = new Map(); // ip -> { times: number[], paths: Map<path,count>, ua }
   const blocks = new Map(); // ip -> { rule, detail, createdAt, expiresAt, ttlMs, strikes, id }
   const strikes = new Map(); // ip -> past block count (drives escalating TTL)
   const slowHits = new Map(); // ip -> timestamps of timed-out (slowloris / slow POST) connections
@@ -19,6 +20,54 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   const qUpdateIncident = db.query(
     "UPDATE incidents SET type=?, detected_at=?, ended_at=?, ttd_ms=?, recovery_ms=?, peak_rps=?, blocked_ips=? WHERE id=?",
   );
+
+  function trim(w, t) {
+    while (w.times.length && w.times[0] < t - cfg.windowMs) {
+      w.times.shift();
+      w.reqs.shift();
+    }
+  }
+
+  const pathCounts = (w) => {
+    const m = new Map();
+    for (const p of w.reqs) m.set(p, (m.get(p) ?? 0) + 1);
+    return m;
+  };
+
+  /** Rules that look across many clients at once. Run every tick. */
+  function crossClientRules(t) {
+    // 1) a /24 (IP range) sending far more than a normal client population would
+    const subnets = new Map();
+    for (const [ip, w] of win) {
+      if (blocks.has(ip) || allow.has(ip)) continue;
+      const k = subnetOf(ip);
+      const s = subnets.get(k) ?? { total: 0, ips: [] };
+      s.total += w.times.length;
+      s.ips.push(ip);
+      subnets.set(k, s);
+    }
+    for (const [net, s] of subnets) {
+      if (s.total > cfg.subnetLimit && s.ips.length >= 3) {
+        for (const ip of s.ips) if (win.get(ip).times.length >= 5) block(ip, "subnet_rate", `${net}: ${s.total} requests from ${s.ips.length} hosts in window`, win.get(ip).times[0]);
+      }
+    }
+
+    // 2) many hosts with the same behavioural profile (user-agent) all hammering the same URL
+    const profiles = new Map();
+    for (const [ip, w] of win) {
+      if (blocks.has(ip) || allow.has(ip) || w.times.length < 10) continue;
+      const p = profiles.get(w.ua) ?? { total: 0, ips: [], paths: new Map() };
+      p.total += w.times.length;
+      p.ips.push(ip);
+      for (const [path, n] of pathCounts(w)) p.paths.set(path, (p.paths.get(path) ?? 0) + n);
+      profiles.set(w.ua, p);
+    }
+    for (const [ua, p] of profiles) {
+      if (p.ips.length >= cfg.fpMinIps && p.total >= cfg.fpMinReqs && topShare(p.paths) >= 0.9) {
+        for (const ip of p.ips) block(ip, "botnet_profile", `${p.ips.length} hosts share UA "${(ua || "(none)").slice(0, 40)}" and target one endpoint`, win.get(ip).times[0]);
+      }
+    }
+  }
 
   function openIncident(rule, firstSeen) {
     const t = now();
@@ -101,9 +150,11 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       if (blocks.has(ip)) return { action: "block", rule: blocks.get(ip).rule };
       const t = now();
       let w = win.get(ip);
-      if (!w) win.set(ip, (w = { times: [] }));
+      if (!w) win.set(ip, (w = { times: [], reqs: [], ua }));
       w.times.push(t);
-      while (w.times[0] < t - cfg.windowMs) w.times.shift();
+      w.reqs.push(path);
+      w.ua = ua;
+      trim(w, t);
 
       if (w.times.length > cfg.ipLimit) {
         block(ip, "ip_rate", `${w.times.length} requests in ${cfg.windowMs / 1000}s (limit ${cfg.ipLimit})`, w.times[0]);
@@ -117,9 +168,10 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       const t = now();
       for (const [ip, b] of blocks) if (b.expiresAt <= t) unblock(ip);
       for (const [ip, w] of win) {
-        while (w.times[0] < t - cfg.windowMs) w.times.shift();
+        trim(w, t);
         if (!w.times.length) win.delete(ip);
       }
+      crossClientRules(t);
       const rps = metrics.rps(3);
       if (state.incident) state.incident.peakRps = Math.max(state.incident.peakRps, rps);
       if (rps > cfg.globalRps) openIncident("global_surge");

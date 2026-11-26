@@ -16,6 +16,11 @@ export const config = {
     windowMs: num("WINDOW_MS", 5000),
     ipLimit: num("IP_LIMIT", 60), // requests per window before an IP is blocked
     softLimit: num("SOFT_LIMIT", 25), // per-IP limit while under attack (429 above it)
+    subnetLimit: num("SUBNET_LIMIT", 200), // requests per window from one /24 (with >=3 hosts)
+    fpMinIps: num("FP_MIN_IPS", 6), // hosts sharing one user-agent before it counts as a botnet profile
+    fpMinReqs: num("FP_MIN_REQS", 150),
+    surgeMin: num("SURGE_MIN", 120), // requests per window to one path before it can count as a surge
+    surgeFactor: num("SURGE_FACTOR", 6), // ...and this many times its learned baseline
     maxConnsPerIp: num("MAX_CONNS_PER_IP", 40),
     blockTtlMs: num("BLOCK_TTL_MS", 60000),
     maxBlockTtlMs: num("MAX_BLOCK_TTL_MS", 600000),
