@@ -123,3 +123,18 @@ test("endpoint surge versus learned baseline triggers under-attack mode", () => 
   expect(det.state.mode).toBe("under_attack");
   expect(det.state.surgePaths[0].path).toBe("/api/search");
 });
+
+test("bursts repeating every 10 s raise a periodic_spike alert", () => {
+  const clock = { t: 20_000_000 };
+  const now = () => clock.t;
+  const metrics = createMetrics({ now });
+  const det = createDetector({ cfg, metrics, db: openDb(":memory:"), now });
+  for (let s = 0; s < 130; s++) {
+    const n = s % 10 === 0 ? 300 : 4;
+    for (let i = 0; i < n; i++) metrics.recordRequest({ served: true, latencyMs: 1 });
+    clock.t += 1000;
+    det.tick();
+  }
+  expect(det.state.periodic?.lag).toBe(10);
+  expect(metrics.recent(500).some((e) => e.kind === "alert" && e.rule === "periodic_spike")).toBe(true);
+});

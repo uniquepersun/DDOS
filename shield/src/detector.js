@@ -201,6 +201,16 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
         if (!w.times.length) win.delete(ip);
       }
       crossClientRules(t);
+      // periodic bursts (e.g. a spike every N seconds) look unnatural: check the last 2 minutes every 5 s
+      if (++tickN % 5 === 0 && t - lastPeriodicAlert > 60000) {
+        const hit = periodicSpike(metrics.seriesLast(120).map((b) => b.total));
+        if (hit) {
+          lastPeriodicAlert = t;
+          state.periodic = { ...hit, at: t };
+          openIncident("periodic_spike");
+          metrics.emit({ kind: "alert", rule: "periodic_spike", detail: `bursts repeat every ~${hit.lag}s (autocorrelation ${hit.corr.toFixed(2)})` });
+        }
+      }
       const rps = metrics.rps(3);
       if (state.incident) state.incident.peakRps = Math.max(state.incident.peakRps, rps);
       if (rps > cfg.globalRps) openIncident("global_surge");
