@@ -1,0 +1,57 @@
+// Pure helpers used by the detector. No state, easy to unit test.
+
+/** "203.0.113.7" -> "203.0.113.0/24". IPv6 / unknown shapes map to themselves. */
+export function subnetOf(ip) {
+  const m = /^(\d+\.\d+\.\d+)\.\d+$/.exec(ip);
+  return m ? `${m[1]}.0/24` : ip;
+}
+
+/** Share of requests that hit the single most popular path (1 = everything hits one URL). */
+export function topShare(counts) {
+  let total = 0;
+  let top = 0;
+  for (const n of counts.values()) {
+    total += n;
+    if (n > top) top = n;
+  }
+  return total ? top / total : 0;
+}
+
+/** Shannon entropy (bits) of a path-count map. Low entropy = repetitive, bot-like behaviour. */
+export function entropy(counts) {
+  let total = 0;
+  for (const n of counts.values()) total += n;
+  if (!total) return 0;
+  let h = 0;
+  for (const n of counts.values()) {
+    const p = n / total;
+    h -= p * Math.log2(p);
+  }
+  return h;
+}
+
+/** Exponentially weighted moving average update. */
+export const ewma = (prev, x, alpha = 0.1) => (prev === undefined ? x : prev * (1 - alpha) + x * alpha);
+
+/**
+ * Detects periodic bursts (e.g. a spike every 10 s) in a per-second request series using
+ * autocorrelation. Returns { lag, corr } or null.
+ */
+export function periodicSpike(series, { minLag = 4, maxLag = 60, minCorr = 0.6, minPeakRatio = 3 } = {}) {
+  const n = series.length;
+  const mean = series.reduce((a, b) => a + b, 0) / n;
+  if (mean < 1) return null;
+  const peak = Math.max(...series);
+  if (peak < mean * minPeakRatio) return null;
+  const centred = series.map((x) => x - mean);
+  const denom = centred.reduce((a, b) => a + b * b, 0);
+  if (denom === 0) return null;
+  let best = null;
+  for (let lag = minLag; lag <= Math.min(maxLag, n >> 1); lag++) {
+    let num = 0;
+    for (let i = 0; i + lag < n; i++) num += centred[i] * centred[i + lag];
+    const corr = num / denom;
+    if (corr >= minCorr && (!best || corr > best.corr)) best = { lag, corr };
+  }
+  return best;
+}
