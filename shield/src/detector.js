@@ -9,6 +9,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   const win = new Map(); // ip -> { times: number[] }
   const blocks = new Map(); // ip -> { rule, detail, createdAt, expiresAt, ttlMs, strikes, id }
   const strikes = new Map(); // ip -> past block count (drives escalating TTL)
+  const slowHits = new Map(); // ip -> timestamps of timed-out (slowloris / slow POST) connections
   const allow = new Set(allowlist);
   const state = { mode: "normal", incident: null, lastTrigger: 0 };
 
@@ -77,6 +78,22 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     isBlocked: (ip) => blocks.has(ip),
     unblock,
     allowed: (ip) => allow.has(ip),
+
+    /** A connection from `ip` timed out while sending headers/body. Repeated timeouts => slow attack. */
+    slow(ip, kind) {
+      if (allow.has(ip) || blocks.has(ip)) return;
+      const t = now();
+      const hits = (slowHits.get(ip) ?? []).filter((x) => x > t - 30000);
+      hits.push(t);
+      slowHits.set(ip, hits);
+      if (hits.length >= 3) block(ip, kind, `${hits.length} connections stalled in 30s`, hits[0]);
+    },
+
+    /** Too many simultaneously open connections from one address. */
+    connFlood(ip, open) {
+      if (allow.has(ip) || blocks.has(ip)) return;
+      block(ip, "conn_flood", `${open} open connections (limit ${cfg.maxConnsPerIp})`, now());
+    },
 
     /** Records a request and decides what to do with it. */
     check({ ip, path, ua }) {

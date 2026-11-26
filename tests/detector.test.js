@@ -59,3 +59,18 @@ test("many simultaneous offenders switch to under-attack mode with soft limits",
   for (let i = 0; i < 9; i++) v = d.check(req("6.6.6.6"));
   expect(v.action).toBe("limit");
 });
+
+test("repeated stalled connections are treated as slowloris", () => {
+  const { d } = setup();
+  d.slow("7.7.7.7", "slowloris");
+  d.slow("7.7.7.7", "slowloris");
+  expect(d.isBlocked("7.7.7.7")).toBe(false);
+  d.slow("7.7.7.7", "slowloris");
+  expect(d.blocks()[0]).toMatchObject({ ip: "7.7.7.7", rule: "slowloris" });
+});
+
+test("connection flood blocks the address", () => {
+  const { d } = setup();
+  d.connFlood("8.8.8.8", 99);
+  expect(d.blocks()[0].rule).toBe("conn_flood");
+});
