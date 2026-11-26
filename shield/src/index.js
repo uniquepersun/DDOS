@@ -1,0 +1,19 @@
+import { config } from "./config.js";
+import { openDb, createRequestWriter } from "./db.js";
+import { createLogger } from "./logger.js";
+import { createMetrics } from "./metrics.js";
+import { createDetector } from "./detector.js";
+import { startProxy } from "./proxy.js";
+
+const log = createLogger("shield");
+const db = openDb();
+const metrics = createMetrics();
+const writer = createRequestWriter(db);
+const detector = createDetector({
+  cfg: config.detector, metrics, db, allowlist: config.allowlist,
+  onBlock: (ip, ttl) => log("warn", "ip blocked", { ip, ttl }),
+});
+setInterval(() => detector.tick(), 1000);
+const proxy = startProxy({ detector, metrics, writer, log });
+
+process.on("SIGINT", () => { writer.close(); proxy.stop(); process.exit(0); });
