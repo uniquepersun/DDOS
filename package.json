@@ -1,0 +1,10 @@
+{
+  "name": "ddos-shield",
+  "version": "0.1.0",
+  "description": "DDoS protection system for cloud: reverse-proxy shield, detector, dashboard",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "bun test"
+  }
+}
