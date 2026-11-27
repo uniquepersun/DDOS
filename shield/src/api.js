@@ -1,6 +1,12 @@
 import { join, normalize, sep } from "node:path";
 
 const STATIC_DIR = join(import.meta.dir, "../../dashboard");
+/** Loopback or RFC1918/link-local: the only places the control endpoints answer when no token is configured. */
+export function isPrivateIp(ip = "") {
+  const a = ip.replace(/^::ffff:/, "");
+  return a === "::1" || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a) || /^f[cd][0-9a-f]{2}:|^fe80:/i.test(a);
+}
+
 /** Query-string number, clamped: unbounded values let one request exhaust memory or dump a whole table. */
 const clampInt = (v, def, min, max) => Math.min(max, Math.max(min, Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.trunc(Number(v)) : def));
 const json = (data, init) => Response.json(data, { headers: { "cache-control": "no-store" }, ...init });
@@ -77,7 +83,7 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
   const server = Bun.serve({
     port: cfg.dashboardPort,
     idleTimeout: 0,
-    async fetch(req) {
+    async fetch(req, srv) {
       const url = new URL(req.url);
       const p = url.pathname;
       if (p === "/api/stats") return json(snapshot());
@@ -89,6 +95,11 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
       if (p === "/api/info") {
         const host = req.headers.get("host")?.split(":")[0] ?? "localhost";
         return json({ host, proxyPort: cfg.proxyPort, dashboardPort: cfg.dashboardPort, server: cfg.serverLocation, trustXff: cfg.trustXff, limits: cfg.detector });
+      }
+      if (req.method === "POST" && p.startsWith("/api/")) {
+        // control endpoints: token when DASHBOARD_TOKEN is set, otherwise private/loopback addresses only
+        const ok = cfg.dashboardToken ? req.headers.get("x-token") === cfg.dashboardToken : isPrivateIp(srv.requestIP(req)?.address);
+        if (!ok) return json({ error: "forbidden" }, { status: 403 });
       }
       if (p === "/api/unblock" && req.method === "POST") {
         const body = await req.json().catch(() => null);

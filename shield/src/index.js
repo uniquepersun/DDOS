@@ -21,6 +21,11 @@ const detector = createDetector({
   onUnblock: (ip) => fw.unblock(ip),
 });
 setInterval(() => detector.tick(), 1000);
+// keep the SD card from filling: drop old request/feature rows hourly (blocks and incidents are kept)
+const keepMs = config.retentionHours * 3600000;
+const purge = () => { for (const t of ["requests", "features"]) db.run(`DELETE FROM ${t} WHERE ts < ?`, [Date.now() - keepMs]); };
+purge();
+setInterval(purge, 3600000);
 const proxy = startProxy({ detector, metrics, writer, log });
 const api = startApi({ cfg: config, db, metrics, detector, proxy, log, getMl: ml.info });
 

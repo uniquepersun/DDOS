@@ -22,3 +22,20 @@ test("API survives hostile query strings and bodies", async () => {
     expect((await get("/api/stats")).status).toBe(200);
   } finally { api.stop(); }
 }, 10000);
+
+import { isPrivateIp } from "../shield/src/api.js";
+
+test("control endpoints: private-address check and token mode", async () => {
+  for (const ip of ["127.0.0.1", "::1", "::ffff:192.168.1.5", "10.2.3.4", "172.20.0.1", "fd00::1"]) expect(isPrivateIp(ip)).toBe(true);
+  for (const ip of ["8.8.8.8", "172.32.0.1", "203.0.113.9", "", undefined]) expect(isPrivateIp(ip)).toBe(false);
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const api = startApi({ cfg: { ...config, dashboardPort: 18201, dashboardToken: "s3cret" }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  try {
+    const post = (h) => fetch("http://127.0.0.1:18201/api/reset", { method: "POST", headers: h });
+    expect((await post({})).status).toBe(403);
+    expect((await post({ "x-token": "nope" })).status).toBe(403);
+    expect((await post({ "x-token": "s3cret" })).status).toBe(200);
+  } finally { api.stop(); }
+});

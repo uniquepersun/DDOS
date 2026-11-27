@@ -232,7 +232,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       if (ml) {
         ml.reload();
         // sample calm, unblocked clients as the "normal" class so the model does not only see attackers
-        if (state.mode === "normal" && tickN % 5 === 0)
+        if (state.mode === "normal" && tickN % 2 === 0)
           for (const [ip, w] of win) if (w.times.length >= 5 && !blocks.has(ip)) ml.learn(ip, features(w.times, w.reqs, cfg), 0, "calm");
       }
       // periodic bursts (e.g. a spike every N seconds) look unnatural: check the last 2 minutes every 5 s

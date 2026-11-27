@@ -2,6 +2,13 @@
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => Object.assign(document.createElement(tag), { textContent: text, className: cls ?? "" }); // textContent only: IPs/paths are attacker-controlled
 const fmt = (n) => Math.round(n).toLocaleString();
+// control actions: if the server wants a token (403), ask once and remember it for this tab
+const post = async (u, body) => {
+  const send = () => fetch(u, { method: "POST", body: body && JSON.stringify(body), headers: { "x-token": sessionStorage.getItem("tok") ?? "" } });
+  let r = await send();
+  if (r.status === 403 && (sessionStorage.setItem("tok", prompt("Dashboard token") ?? ""), true)) r = await send();
+  return r;
+};
 const get = (u) => fetch(u).then((r) => r.json());
 let openInc = null, series = [], info = { server: { lat: 12.97, lng: 77.59, name: "Server" } };
 
@@ -69,7 +76,7 @@ async function refresh() {
   const [b, i] = await Promise.all([get("/api/blocks"), get("/api/incidents")]);
   $("blocks").replaceChildren(...b.active.map((x) => {
     const tr = el("tr"), btn = el("button", "unblock", "btn");
-    btn.onclick = () => fetch("/api/unblock", { method: "POST", body: JSON.stringify({ ip: x.ip }) }).then(refresh);
+    btn.onclick = () => post("/api/unblock", { ip: x.ip }).then(refresh);
     tr.append(el("td", x.ip), el("td", x.rule ?? ""), el("td", `${Math.max(0, Math.round((x.expiresAt - Date.now()) / 1000))}s`), el("td"));
     tr.lastChild.append(btn);
     return tr;
@@ -81,7 +88,7 @@ async function refresh() {
     return tr;
   }));
 }
-$("reset").onclick = () => fetch("/api/reset", { method: "POST" }).then(refresh);
+$("reset").onclick = () => post("/api/reset").then(refresh);
 
 // --- stream ---
 get("/api/info").then((i) => (info = i)).catch(() => {});

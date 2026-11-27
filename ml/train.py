@@ -12,7 +12,11 @@ if pos < 5 or len(rows) - pos < 5:
     sys.exit(f"need >=5 samples of each class, have {pos} attack / {len(rows) - pos} normal")
 
 sig = lambda z: 1 / (1 + math.exp(-max(-30, min(30, z))))
-w = [0.0] * (len(rows[0][0]) + 1)
+# Rule verdicts label mostly fast floods, so an unconstrained fit forgets slower repetitive bots. Pull the weights
+# toward the shield's hand-set prior (same order as PRIOR in shield/src/ml.js) so data refines it instead of replacing it.
+PRIOR = [-7.0, 6.0, 3.0, 2.0, 1.0]
+LAMBDA = float(sys.argv[3]) if len(sys.argv) > 3 else 0.15
+w = list(PRIOR)
 # class-balanced weights: attacks are rare next to normal traffic
 cw = {1: len(rows) / (2 * pos), 0: len(rows) / (2 * (len(rows) - pos))}
 for _ in range(400):
@@ -22,7 +26,7 @@ for _ in range(400):
         g[0] += e
         for i, x in enumerate(v):
             g[i + 1] += e * x
-    w = [a - 0.5 * b / len(rows) for a, b in zip(w, g)]
+    w = [a - 0.5 * (b / len(rows) + LAMBDA * (a - p)) for a, b, p in zip(w, g, PRIOR)]
 
 pred = [(sig(w[0] + sum(a * b for a, b in zip(w[1:], v))) > 0.5, l) for v, l in rows]
 acc = sum(p == bool(l) for p, l in pred) / len(rows)

@@ -7,6 +7,8 @@ export const config = {
   dashboardPort: num("DASHBOARD_PORT", 8000),
   upstreams: str("UPSTREAMS", "127.0.0.1:9001,127.0.0.1:9002").split(","),
   modelPath: str("MODEL_PATH", "data/model.json"),
+  dashboardToken: str("DASHBOARD_TOKEN", ""), // if set, unblock/reset need header x-token
+  retentionHours: num("RETENTION_HOURS", 24),
   dbPath: str("DB_PATH", "data/shield.db"),
   logDir: str("LOG_DIR", "data/logs"),
   // Demo mode trusts X-Forwarded-For so a single laptop can simulate a botnet. Turn off in production.
