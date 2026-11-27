@@ -24,6 +24,7 @@ function applyStats(s) {
   $("tLat").textContent = s.latency.avg.toFixed(1);
   $("tP95").textContent = s.latency.p95.toFixed(1);
   openInc = s.incident;
+  $("ml").textContent = s.ml ? `ML model v${s.ml.version} · ${fmt(s.ml.samples)} samples learned` : "";
   const pill = $("modePill");
   pill.textContent = s.mode.replace("_", " ").toUpperCase();
   pill.className = "pill " + s.mode;
