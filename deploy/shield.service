@@ -1,0 +1,20 @@
+[Unit]
+Description=DDoS shield (reverse proxy, detector, dashboard)
+After=network-online.target backend@9001.service backend@9002.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/ddos
+EnvironmentFile=-/etc/shield.env
+ExecStart=/usr/local/bin/bun shield/src/index.js
+Restart=always
+RestartSec=2
+# CAP_NET_BIND_SERVICE: listen on :80. CAP_NET_ADMIN: nftables blocking (NFT=1). No full root needed.
+User=shield
+AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_ADMIN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/ddos/data
+
+[Install]
+WantedBy=multi-user.target

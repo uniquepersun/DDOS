@@ -1,0 +1,12 @@
+[Unit]
+Description=Protected demo site on port %i
+
+[Service]
+WorkingDirectory=/opt/ddos
+ExecStart=/usr/local/bin/bun backend/server.js %i
+Restart=always
+User=shield
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
