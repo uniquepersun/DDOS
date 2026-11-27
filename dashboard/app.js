@@ -5,7 +5,7 @@ const fmt = (n) => Math.round(n).toLocaleString();
 const get = (u) => fetch(u).then((r) => r.json());
 let series = [], info = { server: { lat: 12.97, lng: 77.59, name: "Server" } };
 
-$("ringText").textContent = "DDOS SHIELD · WATCHING THE WORLD ATTACK · ".repeat(4);
+$("ringText").textContent = "DDOS SHIELD · WATCHING THE WORLD ATTACK · ".repeat(2);
 
 function applyStats(s) {
   $("heroCount").textContent = fmt(s.counters.blocked + s.counters.blockedConns);

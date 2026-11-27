@@ -1,5 +1,4 @@
 :root{--bg:#000;--fg:#f7f7f7;--card:#111;--line:#262626;--mut:#8a8a8a;--acc:#c288f7;--ok:#6fe3a0;--bad:#ff6b6b;--warn:#ffb454}
-@media (prefers-color-scheme:light){:root{--bg:#f7f7f7;--fg:#000;--card:#fff;--line:#ddd;--mut:#666}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 ui-rounded,"SF Pro Rounded",system-ui,sans-serif}
 .hero{position:relative;height:420px;display:grid;place-items:center;overflow:hidden}
