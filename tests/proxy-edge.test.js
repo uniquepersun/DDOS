@@ -201,3 +201,13 @@ test("X-Forwarded-For is ignored unless enabled, and only the right-most untrust
     expect(body(await raw(18116, "GET /c HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: not-an-ip\r\n\r\n"))).toBe("127.0.0.1");
   } finally { off.stop(); on.stop(); }
 }, 15000);
+
+test("concurrent identical cache misses share one backend call", async () => {
+  let calls = 0;
+  const s = stack(18117, async () => { calls++; await Bun.sleep(150); return new Response("ok"); });
+  try {
+    const outs = await Promise.all(Array.from({ length: 10 }, (_, i) => raw(18117, `GET /same HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 8.8.${i}.1\r\n\r\n`)));
+    expect(outs.every((o) => o.includes("200"))).toBe(true);
+    expect(calls).toBe(1);
+  } finally { s.stop(); }
+}, 15000);

@@ -16,6 +16,8 @@ const STALE_MS = 60000;
 export function startProxy({ cfg = config, detector, metrics, writer, log }) {
   const upstreams = cfg.upstreams.map((addr) => ({ addr, healthy: true }));
   const cache = new Map();
+  const inflight = new Map(); // cache key -> pending upstream promise
+  let active = 0; // upstream calls in flight
   const conns = new Map(); // peer ip -> open connection count
   let rr = 0;
 
@@ -145,7 +147,19 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
 
     const fwdHeaders = { ...headers, "x-forwarded-for": ip };
     for (const h of HOP_BY_HOP) delete fwdHeaders[h];
-    const res = await forward(method, target, fwdHeaders, body);
+    // identical cacheable GETs in flight share one upstream call; total in-flight upstream calls are capped so a flood of cache misses cannot pile onto the backend
+    const call = () => forward(method, target, fwdHeaders, body);
+    let res;
+    if (cacheable && inflight.has(key)) res = await inflight.get(key);
+    else if (active >= (cfg.maxUpstreamInflight ?? 200)) {
+      sendText(socket, 503, "backend busy\n", { "retry-after": "2" });
+      return done(503);
+    } else {
+      active++;
+      const p = call().finally(() => { active--; inflight.delete(key); });
+      if (cacheable) inflight.set(key, p);
+      res = await p;
+    }
     if (!res) {
       if (hit) {
         send(socket, hit.status, { ...hit.headers, "x-cache": "STALE" }, hit.body); // serve stale when every backend is down

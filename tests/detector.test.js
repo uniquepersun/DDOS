@@ -292,3 +292,13 @@ test("baseline memory is capped under a unique-path spray", () => {
   for (let i = 0; i < 3000; i++) { d.check(req(`3.3.${i % 200}.${i % 250}`, "/spray" + i)); if (i % 50 === 0) { clock.t += 1000; d.tick(); } }
   expect(d.baselineSize?.() ?? 0).toBeLessThanOrEqual(2000);
 });
+
+test("perf guard: a tick over thousands of tracked IPs stays fast", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const d = createDetector({ cfg: { ...cfg, ipLimit: 1e9 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now });
+  for (let i = 0; i < 5000; i++) { clock.t += 0.1; d.check({ ip: `${i >> 8}.${i & 255}.1.9`, path: "/p" + (i % 30), ua: "u" + (i % 7) }); }
+  const a = performance.now();
+  d.tick();
+  expect(performance.now() - a).toBeLessThan(200);
+});
