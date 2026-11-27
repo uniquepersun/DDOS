@@ -302,3 +302,35 @@ test("perf guard: a tick over thousands of tracked IPs stays fast", () => {
   d.tick();
   expect(performance.now() - a).toBeLessThan(200);
 });
+
+test("odd-hour rule: a burst far above this hour's learned rate raises an incident, a normal rate does not", () => {
+  const clock = { t: new Date(2026, 0, 5, 3, 0, 0).getTime() }; // 03:00 local
+  const now = () => clock.t;
+  const metrics = createMetrics({ now });
+  const d = createDetector({ cfg: { ...cfg, oddHourWarmTicks: 20, oddHourMinRps: 40, oddHourFactor: 5, globalRps: 1e9 }, metrics, db: openDb(":memory:"), now });
+  const events = [];
+  metrics.subscribe((e) => events.push(e));
+  for (let i = 0; i < 30; i++) { for (let k = 0; k < 2; k++) metrics.recordRequest({ served: true, latencyMs: 1 }); clock.t += 1000; d.tick(); } // ~2 req/s, quiet night
+  expect(events.some((e) => e.rule === "odd_hour_spike")).toBe(false);
+  for (let i = 0; i < 4; i++) { for (let k = 0; k < 300; k++) metrics.recordRequest({ served: true, latencyMs: 1 }); clock.t += 1000; d.tick(); } // 300 req/s at 3am
+  expect(events.some((e) => e.rule === "odd_hour_spike")).toBe(true);
+  expect(d.state.incident?.types.has("odd_hour_spike")).toBe(true);
+});
+
+test("long-period rule: a burst every 10 minutes is found on the coarse hour-long series", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const metrics = createMetrics({ now });
+  const d = createDetector({ cfg: { ...cfg, globalRps: 1e9, oddHourMinRps: 1e9 }, metrics, db: openDb(":memory:"), now });
+  const events = [];
+  metrics.subscribe((e) => events.push(e));
+  for (let s = 0; s < 3600; s++) {
+    const burst = s % 600 < 20; // 20 s burst every 10 minutes
+    for (let k = 0; k < (burst ? 50 : 1); k++) metrics.recordRequest({ served: true, latencyMs: 1 });
+    clock.t += 1000;
+    d.tick();
+  }
+  const hit = events.find((e) => e.rule === "periodic_spike" && /long window/.test(e.detail));
+  expect(hit).toBeTruthy();
+  expect(hit.detail).toMatch(/every ~(5\d\d|6\d\d)s/);
+});

@@ -33,6 +33,9 @@ export const config = {
     regularMinReqs: num("REGULAR_MIN_REQS", 8), // requests per host in the window before its timing is judged
     regularMinIps: num("REGULAR_MIN_IPS", 8), // hosts that must act metronomically on one page at once
     regularMaxCv: num("REGULAR_MAX_CV", 0.3), // gap variation below this = scripted
+    oddHourMinRps: num("ODD_HOUR_MIN_RPS", 40), // ignore odd-hour spikes below this many requests/s
+    oddHourFactor: num("ODD_HOUR_FACTOR", 5), // spike = this many times the usual rate for the current hour
+    oddHourWarmTicks: num("ODD_HOUR_WARM_TICKS", 600), // seconds of calm data an hour needs before it is trusted as a baseline
     maxConnsPerIp: num("MAX_CONNS_PER_IP", 40), // simultaneous connections per source before a connection-flood block
     strikeDecayMs: num("STRIKE_DECAY_MS", 600000), // quiet time after which a host's repeat-offender count resets
     blockTtlMs: num("BLOCK_TTL_MS", 60000), // first block lasts this long; doubles per repeat offence

@@ -20,6 +20,15 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   const calmSeen = new Map(); // ip -> last time sampled as normal
   const surgeLabelled = new Set(); // ips already used as positive examples in the current surge
   let tickN = 0;
+  // time-of-day baseline: smoothed requests/s for each local hour, persisted so a restart does not forget what "normal at 3am" is
+  const hourly = Array.from({ length: 24 }, () => ({ rps: 0, n: 0 }));
+  try {
+    const saved = db.query("SELECT value FROM settings WHERE key = 'hourly_baseline'").get();
+    if (saved) JSON.parse(saved.value).forEach((h, i) => h && Number.isFinite(h.rps) && (hourly[i] = h));
+  } catch {} // corrupt or missing: start cold
+  const qSaveHourly = db.query("INSERT INTO settings (key, value, updated_at) VALUES ('hourly_baseline', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at");
+  const coarse = []; // requests per 10 s for the last hour: long-period (e.g. every 10 minutes) spike detection
+  let lastCount = 0, lastOddAlert = 0, lastLongAlert = 0;
   let lastPeriodicAlert = 0;
 
   const qInsertBlock = db.query("INSERT INTO blocks (ip, rule, detail, created_at, expires_at, ttl_ms, strikes) VALUES (?,?,?,?,?,?,?)");
@@ -282,6 +291,35 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
             calmSeen.set(ip, t);
             budget--;
             ml.learn(ip, v, 0, "calm");
+          }
+        }
+      }
+      // odd-hour rule: traffic far above what this hour of the day normally sees
+      const rpsNow = metrics.rps(3);
+      const h = hourly[new Date(t).getHours()];
+      const oddSpike = h.n >= cfg.oddHourWarmTicks && rpsNow > Math.max(cfg.oddHourMinRps, cfg.oddHourFactor * h.rps);
+      if (oddSpike && t - lastOddAlert > 60000) {
+        lastOddAlert = t;
+        openIncident("odd_hour_spike");
+        metrics.emit({ kind: "alert", rule: "odd_hour_spike", detail: `${rpsNow.toFixed(0)} req/s at ${new Date(t).getHours()}:00, usually ~${h.rps.toFixed(1)}` });
+      } else if (!oddSpike && state.mode === "normal" && !state.incident) {
+        // slow learning, bounded growth: a ramp cannot teach the baseline a flood
+        h.rps = h.n ? ewma(h.rps, Math.min(rpsNow, h.rps * 1.5 + 2), 0.002) : rpsNow;
+        h.n++;
+      }
+      if (tickN % 600 === 0) qSaveHourly.run(JSON.stringify(hourly), t);
+      // long-period bursts: coarse 10 s series over the last hour, checked once a minute
+      if (tickN % 10 === 0) {
+        coarse.push(metrics.counters.requests - lastCount);
+        lastCount = metrics.counters.requests;
+        if (coarse.length > 360) coarse.shift();
+        if (tickN % 60 === 0 && coarse.length >= 120 && t - lastLongAlert > 300000) {
+          const hit = periodicSpike(coarse, { minLag: 3, maxLag: 120 });
+          if (hit) {
+            lastLongAlert = t;
+            state.periodic = { ...hit, lag: hit.lag * 10, at: t };
+            openIncident("periodic_spike");
+            metrics.emit({ kind: "alert", rule: "periodic_spike", detail: `bursts repeat every ~${hit.lag * 10}s (long window, autocorrelation ${hit.corr.toFixed(2)})` });
           }
         }
       }
