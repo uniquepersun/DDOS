@@ -129,5 +129,5 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
     },
   });
   log("info", "dashboard listening", { port: cfg.dashboardPort });
-  return { stop: () => server.stop(true) };
+  return { port: server.port, stop: () => server.stop(true) };
 }

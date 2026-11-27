@@ -26,57 +26,57 @@ function stack(port, backendFetch, detectorCfg = {}) {
   const detector = createDetector({ cfg: { ...config.detector, ...detectorCfg }, metrics, db, protect: () => false });
   const cfg = { ...config, proxyPort: port, upstreams: [`127.0.0.1:${backend.port}`], detector: { ...config.detector, ...detectorCfg } };
   const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
-  return { proxy, backend, detector, stop() { proxy.stop(); backend.stop(true); } };
+  return { proxy, backend, detector, port: proxy.port, stop() { proxy.stop(); backend.stop(true); } };
 }
 
 test("a malformed request target must not take the healthy backend out of rotation", async () => {
-  const s = stack(18101, () => new Response("hello"));
+  const s = stack(0, () => new Response("hello"));
   try {
-    await raw(18101, "GET nonsense HTTP/1.1\r\nHost: x\r\n\r\n");
-    await raw(18101, "GET http://evil.example/ HTTP/1.1\r\nHost: x\r\n\r\n");
+    await raw(s.port, "GET nonsense HTTP/1.1\r\nHost: x\r\n\r\n");
+    await raw(s.port, "GET http://evil.example/ HTTP/1.1\r\nHost: x\r\n\r\n");
     expect(s.proxy.upstreams[0].healthy).toBe(true);
-    expect(await raw(18101, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
+    expect(await raw(s.port, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
   } finally { s.stop(); }
 });
 
 test("redirects keep their Location header", async () => {
-  const s = stack(18102, () => new Response(null, { status: 302, headers: { location: "/elsewhere" } }));
+  const s = stack(0, () => new Response(null, { status: 302, headers: { location: "/elsewhere" } }));
   try {
-    expect((await raw(18102, "GET /r HTTP/1.1\r\nHost: x\r\n\r\n")).toLowerCase()).toContain("location: /elsewhere");
+    expect((await raw(s.port, "GET /r HTTP/1.1\r\nHost: x\r\n\r\n")).toLowerCase()).toContain("location: /elsewhere");
   } finally { s.stop(); }
 });
 
 test("responses to authenticated or cookie-setting requests are never shared via the cache", async () => {
   let n = 0;
-  const s = stack(18103, () => new Response("user-" + ++n, { headers: { "set-cookie": "sid=" + n } }));
+  const s = stack(0, () => new Response("user-" + ++n, { headers: { "set-cookie": "sid=" + n } }));
   try {
-    await raw(18103, "GET /me HTTP/1.1\r\nHost: x\r\nCookie: sid=alice\r\n\r\n");
-    const second = await raw(18103, "GET /me HTTP/1.1\r\nHost: x\r\nCookie: sid=bob\r\n\r\n");
+    await raw(s.port, "GET /me HTTP/1.1\r\nHost: x\r\nCookie: sid=alice\r\n\r\n");
+    const second = await raw(s.port, "GET /me HTTP/1.1\r\nHost: x\r\nCookie: sid=bob\r\n\r\n");
     expect(second).toContain("user-2");
   } finally { s.stop(); }
 });
 
 test("connection-flood bookkeeping does not leak: an IP can connect again after its sockets close", async () => {
-  const s = stack(18104, () => new Response("hello"), { maxConnsPerIp: 3 });
+  const s = stack(0, () => new Response("hello"), { maxConnsPerIp: 3 });
   try {
     const socks = [];
-    for (let i = 0; i < 8; i++) socks.push(await Bun.connect({ hostname: "127.0.0.1", port: 18104, socket: { data() {}, close() {}, error() {}, open() {} } }).catch(() => null)); // later ones are refused once blocked
+    for (let i = 0; i < 8; i++) socks.push(await Bun.connect({ hostname: "127.0.0.1", port: s.port, socket: { data() {}, close() {}, error() {}, open() {} } }).catch(() => null)); // later ones are refused once blocked
     await Bun.sleep(200);
     socks.forEach((x) => x?.end());
     await Bun.sleep(300);
     s.detector.unblock("127.0.0.1", "test");
-    expect(await raw(18104, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
+    expect(await raw(s.port, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
   } finally { s.stop(); }
 });
 
 test("chunked request bodies and garbage do not hang or crash the proxy", async () => {
-  const s = stack(18105, () => new Response("hello"));
+  const s = stack(0, () => new Response("hello"));
   try {
     const t = Date.now();
-    await raw(18105, "POST /x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+    await raw(s.port, "POST /x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
     expect(Date.now() - t).toBeLessThan(1400);
-    await raw(18105, "\x00\x01\x02garbage\r\n\r\n");
-    expect(await raw(18105, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
+    await raw(s.port, "\x00\x01\x02garbage\r\n\r\n");
+    expect(await raw(s.port, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
   } finally { s.stop(); }
 });
 
@@ -85,28 +85,28 @@ test("slowloris: a connection that never finishes its headers is dropped and rep
   const db = openDb(":memory:");
   const metrics = createMetrics();
   const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
-  const cfg = { ...config, proxyPort: 18107, headerTimeoutMs: 150, upstreams: [`127.0.0.1:${backend.port}`] };
+  const cfg = { ...config, proxyPort: 0, headerTimeoutMs: 150, upstreams: [`127.0.0.1:${backend.port}`] };
   const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
   try {
-    for (let i = 0; i < 3; i++) await raw(18107, "GET /slow HTTP/1.1\r\nHost: x\r\n"); // never sends the blank line
+    for (let i = 0; i < 3; i++) await raw(proxy.port, "GET /slow HTTP/1.1\r\nHost: x\r\n"); // never sends the blank line
     expect(metrics.counters.slow).toBeGreaterThanOrEqual(3);
     expect(detector.isBlocked("127.0.0.1")).toBe(true);
   } finally { proxy.stop(); backend.stop(true); }
 }, 15000);
 
 test("oversized headers get 431 and do not exhaust memory", async () => {
-  const s = stack(18108, () => new Response("hello"));
+  const s = stack(0, () => new Response("hello"));
   try {
-    const out = await raw(18108, "GET / HTTP/1.1\r\nX-Big: " + "a".repeat(40000));
+    const out = await raw(s.port, "GET / HTTP/1.1\r\nX-Big: " + "a".repeat(40000));
     expect(out).toContain("431");
   } finally { s.stop(); }
 });
 
 test("a body larger than the limit is rejected with 413, not silently truncated", async () => {
   let got = -1;
-  const s = stack(18109, async (r) => { got = (await r.text()).length; return new Response("ok"); });
+  const s = stack(0, async (r) => { got = (await r.text()).length; return new Response("ok"); });
   try {
-    const out = await raw(18109, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\n" + "a".repeat(100000));
+    const out = await raw(s.port, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\n" + "a".repeat(100000));
     expect(out).toContain("413");
     expect(got).toBe(-1); // never reached the backend
   } finally { s.stop(); }
@@ -118,9 +118,9 @@ test("backend failure: requests fail over, 502 when all are down, and service re
   const db = openDb(":memory:");
   const metrics = createMetrics();
   const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
-  const cfg = { ...config, proxyPort: 18110, upstreams: [`127.0.0.1:${a.port}`, `127.0.0.1:${b.port}`] };
+  const cfg = { ...config, proxyPort: 0, upstreams: [`127.0.0.1:${a.port}`, `127.0.0.1:${b.port}`] };
   const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
-  const hit = (n) => raw(18110, `GET /n${n} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 9.9.${n % 250}.1\r\n\r\n`);
+  const hit = (n) => raw(proxy.port, `GET /n${n} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 9.9.${n % 250}.1\r\n\r\n`);
   let b2;
   try {
     a.stop(true);
@@ -139,27 +139,27 @@ test("slow POST: a body that stops arriving is dropped by the body timeout", asy
   const db = openDb(":memory:");
   const metrics = createMetrics();
   const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
-  const cfg = { ...config, proxyPort: 18111, bodyTimeoutMs: 150, upstreams: [`127.0.0.1:${backend.port}`] };
+  const cfg = { ...config, proxyPort: 0, bodyTimeoutMs: 150, upstreams: [`127.0.0.1:${backend.port}`] };
   const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
   try {
-    await raw(18111, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nabc");
+    await raw(proxy.port, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nabc");
     expect(metrics.counters.slow).toBe(1);
   } finally { proxy.stop(); backend.stop(true); }
 }, 10000);
 
 test("HEAD responses carry the backend's content-length and no body", async () => {
-  const s = stack(18112, () => new Response("0123456789"));
+  const s = stack(0, () => new Response("0123456789"));
   try {
-    const out = await raw(18112, "HEAD /h HTTP/1.1\r\nHost: x\r\n\r\n");
+    const out = await raw(s.port, "HEAD /h HTTP/1.1\r\nHost: x\r\n\r\n");
     expect(out.toLowerCase()).toContain("content-length: 10");
     expect(out.endsWith("\r\n\r\n")).toBe(true);
   } finally { s.stop(); }
 });
 
 test("hostile request shapes never take the backend out of rotation (bad method, control chars, duplicate/garbage content-length, TE)", async () => {
-  const s = stack(18113, () => new Response("hello"));
+  const s = stack(0, () => new Response("hello"));
   try {
-    const expectStatus = async (req, code) => expect(await raw(18113, req)).toContain(` ${code} `);
+    const expectStatus = async (req, code) => expect(await raw(s.port, req)).toContain(` ${code} `);
     await expectStatus("TRACE / HTTP/1.1\r\nHost: x\r\n\r\n", 405);
     await expectStatus("G@T / HTTP/1.1\r\nHost: x\r\n\r\n", 405);
     await expectStatus("GET / HTTP/1.1\r\nHost: x\r\nX-A: a\nb\r\n\r\n", 400);
@@ -173,11 +173,11 @@ test("hostile request shapes never take the backend out of rotation (bad method,
 });
 
 test("a slow backend answer does not demote the backend; 100 unique query strings do not fill the cache", async () => {
-  const s = stack(18114, async (r) => { if (new URL(r.url).pathname === "/slow") await Bun.sleep(300); return new Response("ok"); });
+  const s = stack(0, async (r) => { if (new URL(r.url).pathname === "/slow") await Bun.sleep(300); return new Response("ok"); });
   try {
-    await raw(18114, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n");
+    await raw(s.port, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n");
     expect(s.proxy.upstreams[0].healthy).toBe(true);
-    for (let i = 0; i < 100; i++) await raw(18114, `GET /p?x=${i} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 5.5.${i}.1\r\n\r\n`);
+    for (let i = 0; i < 100; i++) await raw(s.port, `GET /p?x=${i} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 5.5.${i}.1\r\n\r\n`);
     expect([...s.proxy.cache.keys()].filter((k) => k.includes("?")).length).toBe(0);
   } finally { s.stop(); }
 }, 30000);
@@ -191,22 +191,22 @@ test("X-Forwarded-For is ignored unless enabled, and only the right-most untrust
     const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
     const cfg = { ...config, proxyPort: port, upstreams: [`127.0.0.1:${backend.port}`], ...extra };
     const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
-    return { stop() { proxy.stop(); backend.stop(true); } };
+    return { port: proxy.port, stop() { proxy.stop(); backend.stop(true); } };
   };
-  const off = mk(18115, { trustXff: false }), on = mk(18116, { trustXff: true, trustedProxies: ["10.0.0.9"] });
+  const off = mk(0, { trustXff: false }), on = mk(0, { trustXff: true, trustedProxies: ["10.0.0.9"] });
   try {
     const body = (o) => o.split("\r\n\r\n")[1];
-    expect(body(await raw(18115, "GET /a HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n"))).toBe("127.0.0.1");
-    expect(body(await raw(18116, "GET /b HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 6.6.6.6, 1.2.3.4, 10.0.0.9\r\n\r\n"))).toBe("1.2.3.4");
-    expect(body(await raw(18116, "GET /c HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: not-an-ip\r\n\r\n"))).toBe("127.0.0.1");
+    expect(body(await raw(off.port, "GET /a HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n"))).toBe("127.0.0.1");
+    expect(body(await raw(on.port, "GET /b HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 6.6.6.6, 1.2.3.4, 10.0.0.9\r\n\r\n"))).toBe("1.2.3.4");
+    expect(body(await raw(on.port, "GET /c HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: not-an-ip\r\n\r\n"))).toBe("127.0.0.1");
   } finally { off.stop(); on.stop(); }
 }, 15000);
 
 test("concurrent identical cache misses share one backend call", async () => {
   let calls = 0;
-  const s = stack(18117, async () => { calls++; await Bun.sleep(150); return new Response("ok"); });
+  const s = stack(0, async () => { calls++; await Bun.sleep(150); return new Response("ok"); });
   try {
-    const outs = await Promise.all(Array.from({ length: 10 }, (_, i) => raw(18117, `GET /same HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 8.8.${i}.1\r\n\r\n`)));
+    const outs = await Promise.all(Array.from({ length: 10 }, (_, i) => raw(s.port, `GET /same HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 8.8.${i}.1\r\n\r\n`)));
     expect(outs.every((o) => o.includes("200"))).toBe(true);
     expect(calls).toBe(1);
   } finally { s.stop(); }

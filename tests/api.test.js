@@ -9,8 +9,8 @@ test("API survives hostile query strings and bodies", async () => {
   const db = openDb(":memory:");
   const metrics = createMetrics();
   const detector = createDetector({ cfg: config.detector, metrics, db });
-  const api = startApi({ cfg: { ...config, dashboardPort: 18200 }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
-  const get = (p, o) => fetch("http://127.0.0.1:18200" + p, o);
+  const api = startApi({ cfg: { ...config, dashboardPort: 0 }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  const get = (p, o) => fetch(`http://127.0.0.1:${api.port}` + p, o);
   try {
     const big = await get("/api/series?n=300000000");
     expect((await big.json()).length).toBeLessThanOrEqual(180);
@@ -31,9 +31,9 @@ test("control endpoints: private-address check and token mode", async () => {
   const db = openDb(":memory:");
   const metrics = createMetrics();
   const detector = createDetector({ cfg: config.detector, metrics, db });
-  const api = startApi({ cfg: { ...config, dashboardPort: 18201, dashboardToken: "s3cret" }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  const api = startApi({ cfg: { ...config, dashboardPort: 0, dashboardToken: "s3cret" }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
   try {
-    const post = (h) => fetch("http://127.0.0.1:18201/api/reset", { method: "POST", headers: h });
+    const post = (h) => fetch(`http://127.0.0.1:${api.port}/api/reset`, { method: "POST", headers: h });
     expect((await post({})).status).toBe(403);
     expect((await post({ "x-token": "nope" })).status).toBe(403);
     expect((await post({ "x-token": "s3cret" })).status).toBe(200);
@@ -44,12 +44,12 @@ test("control endpoints need the custom header even from a private address; a wr
   const db = openDb(":memory:");
   const metrics = createMetrics();
   const detector = createDetector({ cfg: config.detector, metrics, db });
-  const open = startApi({ cfg: { ...config, dashboardPort: 18202 }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
-  const tok = startApi({ cfg: { ...config, dashboardPort: 18203, dashboardToken: "abcdef" }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  const open = startApi({ cfg: { ...config, dashboardPort: 0 }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  const tok = startApi({ cfg: { ...config, dashboardPort: 0, dashboardToken: "abcdef" }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
   try {
-    expect((await fetch("http://127.0.0.1:18202/api/reset", { method: "POST" })).status).toBe(403); // simple cross-site POST shape
-    expect((await fetch("http://127.0.0.1:18202/api/reset", { method: "POST", headers: { "x-token": "" } })).status).toBe(200);
-    expect((await fetch("http://127.0.0.1:18203/api/reset", { method: "POST", headers: { "x-token": "x" } })).status).toBe(403);
+    expect((await fetch(`http://127.0.0.1:${open.port}/api/reset`, { method: "POST" })).status).toBe(403); // simple cross-site POST shape
+    expect((await fetch(`http://127.0.0.1:${open.port}/api/reset`, { method: "POST", headers: { "x-token": "" } })).status).toBe(200);
+    expect((await fetch(`http://127.0.0.1:${tok.port}/api/reset`, { method: "POST", headers: { "x-token": "x" } })).status).toBe(403);
   } finally { open.stop(); tok.stop(); }
 });
 
@@ -57,11 +57,11 @@ test("dashboard streams are capped", async () => {
   const db = openDb(":memory:");
   const metrics = createMetrics();
   const detector = createDetector({ cfg: config.detector, metrics, db });
-  const api = startApi({ cfg: { ...config, dashboardPort: 18204 }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  const api = startApi({ cfg: { ...config, dashboardPort: 0 }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
   const ctl = [];
   try {
     const codes = [];
-    for (let i = 0; i < 22; i++) { const c = new AbortController(); ctl.push(c); codes.push((await fetch("http://127.0.0.1:18204/api/stream", { signal: c.signal })).status); }
+    for (let i = 0; i < 22; i++) { const c = new AbortController(); ctl.push(c); codes.push((await fetch(`http://127.0.0.1:${api.port}/api/stream`, { signal: c.signal })).status); }
     expect(codes.filter((c) => c === 200).length).toBe(20);
     expect(codes.filter((c) => c === 503).length).toBe(2);
   } finally { ctl.forEach((c) => c.abort()); api.stop(); }

@@ -277,5 +277,5 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     },
   });
   log("info", "shield proxy listening", { port: cfg.proxyPort, upstreams: cfg.upstreams });
-  return { upstreams, cache, stop() { clearInterval(healthTimer); server.stop(true); } };
+  return { upstreams, cache, port: server.port, stop() { clearInterval(healthTimer); server.stop(true); } };
 }
