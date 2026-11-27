@@ -4,7 +4,7 @@ Course project for SAG / DRDO problem statement #102: a cloud-style architecture
 
 ![Dashboard after a simulated attack: 55 hosts blocked, mode back to normal](docs/dashboard.png)
 
-A reverse-proxy **shield** (Bun/JavaScript) sits in front of the site. It judges every request with eleven detection rules and a learned anomaly score, blocks or limits offenders, keeps the site up with caching and backend failover, leaves attack mode by itself when traffic calms, and records every incident with its time-to-detect and recovery time. A live dashboard shows it all.
+A reverse-proxy **shield** (Bun/JavaScript) sits in front of the site. It judges every request with twelve detection rules and a learned anomaly score, blocks or limits offenders, keeps the site up with caching and backend failover, leaves attack mode by itself when traffic calms, and records every incident with its time-to-detect and recovery time. A live dashboard shows it all.
 
 ## Quick start
 Prerequisites: [Bun](https://bun.sh) 1.3 or newer. Optional: `uv` (Python) to retrain the model, Linux with `nft` for kernel-level blocking.
