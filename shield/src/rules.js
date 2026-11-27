@@ -65,3 +65,20 @@ export function gapCv(times) {
   if (mean <= 0) return 0;
   return Math.sqrt(gaps.reduce((a, g) => a + (g - mean) ** 2, 0) / gaps.length) / mean;
 }
+
+export const isLoopback = (ip) => /^127\./.test(ip) || ip === "::1" || ip === "::ffff:127.0.0.1";
+
+const ipv4ToInt = (ip) => ip.split(".").reduce((a, b) => ((a << 8) | Number(b)) >>> 0, 0);
+/** Allowlist entries are exact addresses or IPv4 CIDRs ("10.0.0.0/24"). */
+export function inAllowlist(list, ip) {
+  for (const e of list) {
+    if (e === ip) return true;
+    const m = /^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/.exec(e);
+    if (m && /^\d+\.\d+\.\d+\.\d+$/.test(ip)) {
+      const bits = Number(m[2]);
+      const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+      if (((ipv4ToInt(ip) ^ ipv4ToInt(m[1])) & mask) === 0) return true;
+    }
+  }
+  return false;
+}

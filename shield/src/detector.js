@@ -1,21 +1,23 @@
 import { locate } from "./geo.js";
 import { features } from "./ml.js";
-import { subnetOf, topShare, ewma, periodicSpike, gapCv } from "./rules.js";
+import { subnetOf, topShare, ewma, periodicSpike, gapCv, inAllowlist, isLoopback } from "./rules.js";
 
 /**
  * Detection engine. `check()` is called for every request and returns a verdict; `tick()` runs once a
  * second for housekeeping (expiring blocks, switching mode, closing incidents).
  * Time is injected so tests can drive it with a fake clock.
  */
-export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlock = () => {}, onUnblock = () => {}, allowlist = [], ml = null }) {
+export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlock = () => {}, onUnblock = () => {}, allowlist = [], ml = null, protect = isLoopback }) {
   const win = new Map(); // ip -> { times: number[], paths: Map<path,count>, ua }
   const blocks = new Map(); // ip -> { rule, detail, createdAt, expiresAt, ttlMs, strikes, id }
-  const strikes = new Map(); // ip -> past block count (drives escalating TTL)
+  const strikes = new Map(); // ip -> { n, last }: past block count (drives escalating TTL), decays after quiet time
   const slowHits = new Map(); // ip -> timestamps of timed-out (slowloris / slow POST) connections
-  const allow = new Set(allowlist);
+  // never judge or block: the allowlist (IPs or IPv4 CIDRs) and our own loopback address (blocking it would cut off the proxy itself)
+  const allow = { has: (ip) => protect(ip) || inAllowlist(allowlist, ip) };
   const baseline = new Map(); // path -> EWMA of requests per window in normal times
   const state = { mode: "normal", incident: null, lastTrigger: 0, surgePaths: [], periodic: null };
   const surgeAnnounced = new Set();
+  const calmSeen = new Map(); // ip -> last time sampled as normal
   const surgeLabelled = new Set(); // ips already used as positive examples in the current surge
   let tickN = 0;
   let lastPeriodicAlert = 0;
@@ -76,7 +78,8 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
         // Label them as attackers once so the model learns this shape (needs 10+ hits so a flash crowd of one-page visitors is not labelled)
         if (ml) for (const [ip, w] of win) {
           if (blocks.has(ip) || allow.has(ip) || surgeLabelled.has(ip)) continue;
-          if (w.reqs.filter((x) => x === path).length >= 10) { surgeLabelled.add(ip); ml.learn(ip, features(w.times, w.reqs, cfg), 1, "surge"); }
+          const onPath = w.reqs.filter((x) => x === path).length;
+          if (onPath >= 10 && onPath / w.reqs.length >= 0.8) { surgeLabelled.add(ip); ml.learn(ip, features(w.times, w.reqs, cfg), 1, "surge"); }
         }
         openIncident("endpoint_surge");
         setMode("under_attack");
@@ -86,7 +89,11 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
         }
       } else {
         surgeAnnounced.delete(path);
-        if (state.mode === "normal") baseline.set(path, ewma(base || undefined, e.n)); // only learn from calm traffic
+        if (state.mode === "normal") {
+          // only learn from calm traffic, and let the baseline climb at most 1.5x+5 per tick so a slow ramp cannot teach it a flood
+          baseline.set(path, ewma(base || undefined, base ? Math.min(e.n, base * 1.5 + 5) : e.n));
+          if (baseline.size > 2000) baseline.delete(baseline.keys().next().value); // unique-path spray must not grow memory forever
+        }
       }
     }
 
@@ -152,13 +159,14 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   function block(ip, rule, detail, firstSeen) {
     const t = now();
     const w = win.get(ip);
-    const n = (strikes.get(ip) ?? 0) + 1;
-    strikes.set(ip, n);
+    const old = strikes.get(ip);
+    const n = (old && t - old.last < (cfg.strikeDecayMs ?? 600000) ? old.n : 0) + 1;
+    strikes.set(ip, { n, last: t });
     const ttlMs = Math.min(cfg.blockTtlMs * 2 ** (n - 1), cfg.maxBlockTtlMs);
     const { lastInsertRowid } = qInsertBlock.run(ip, rule, detail, t, t + ttlMs, ttlMs, n);
     blocks.set(ip, { id: Number(lastInsertRowid), ip, rule, detail, createdAt: t, expiresAt: t + ttlMs, ttlMs, strikes: n, vec: w && ml ? features(w.times, w.reqs, cfg) : null });
     // rule verdicts are the training labels; skip ml's own blocks so the model cannot reinforce itself
-    if (ml && w && rule !== "ml_anomaly") ml.learn(ip, features(w.times, w.reqs, cfg), 1);
+    if (ml && w && rule !== "ml_anomaly" && rule !== "subnet_rate") ml.learn(ip, features(w.times, w.reqs, cfg), 1);
     openIncident(rule, firstSeen);
     state.incident.blockedIps.add(ip);
     metrics.emit({ kind: "block", ip, rule, detail, ttlMs, strikes: n, geo: locate(ip) });
@@ -184,6 +192,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
 
   return {
     state,
+    baselineSize: () => baseline.size,
     blocks: () => [...blocks.values()],
     isBlocked: (ip) => blocks.has(ip),
     unblock,
@@ -256,12 +265,25 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
         trim(w, t);
         if (!w.times.length) win.delete(ip);
       }
+      for (const [ip, hits] of slowHits) if (!hits.length || hits.at(-1) < t - 30000) slowHits.delete(ip);
+      for (const [ip, at] of calmSeen) if (t - at > 120000) calmSeen.delete(ip);
+      for (const [ip, st] of strikes) if (t - st.last > (cfg.strikeDecayMs ?? 600000) && !blocks.has(ip)) strikes.delete(ip);
       crossClientRules(t);
       if (ml) {
         ml.reload();
         // sample calm, unblocked clients as the "normal" class so the model does not only see attackers
-        if (state.mode === "normal" && tickN % 2 === 0)
-          for (const [ip, w] of win) if (w.times.length >= 5 && !blocks.has(ip)) ml.learn(ip, features(w.times, w.reqs, cfg), 0, "calm");
+        if (state.mode === "normal" && tickN % 2 === 0) {
+          let budget = 20; // per tick, and each IP at most once a minute, so one slow attacker cannot teach the model its pattern is normal
+          for (const [ip, w] of win) {
+            if (budget <= 0) break;
+            if (w.times.length < 5 || blocks.has(ip) || t - (calmSeen.get(ip) ?? 0) < 60000) continue;
+            const v = features(w.times, w.reqs, cfg);
+            if (ml.score(v) >= 0.3) continue; // anything the model already finds suspicious is not "normal"
+            calmSeen.set(ip, t);
+            budget--;
+            ml.learn(ip, v, 0, "calm");
+          }
+        }
       }
       // periodic bursts (e.g. a spike every N seconds) look unnatural: check the last 2 minutes every 5 s
       if (++tickN % 5 === 0 && t - lastPeriodicAlert > 60000) {
@@ -278,7 +300,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       if (rps > cfg.globalRps) openIncident("global_surge");
       if (rps > cfg.globalRps) setMode("under_attack");
       // recovery: nothing triggered for calmMs and no active blocks -> leave attack mode, close incident
-      if (state.incident && t - state.lastTrigger > cfg.calmMs && !blocks.size) {
+      if (state.incident && t - state.lastTrigger > cfg.calmMs) { // lastTrigger moves on every new block, so a lingering long block cannot pin attack mode
         setMode("normal");
         saveIncident(t);
         metrics.emit({ kind: "incident_close", recoveryMs: t - state.lastTrigger, ttdMs: state.incident.detectedAt - state.incident.startedAt });

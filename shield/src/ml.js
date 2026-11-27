@@ -29,8 +29,9 @@ export function createMl({ db, file = "data/model.json", lr = 0.05, now = () => 
     /** One SGD step. Label 1 = confirmed attacker (rule fired), 0 = normal. Persists the sample for retraining. */
     learn(ip, v, label, source = "rule") {
       const err = label - score(v);
-      w[0] += lr * err;
-      v.forEach((x, i) => (w[i + 1] += lr * err * x));
+      const clamp = (x) => Math.max(-10, Math.min(10, x)); // one bad stretch of labels cannot run the weights away
+      w[0] = clamp(w[0] + lr * err);
+      v.forEach((x, i) => (w[i + 1] = clamp(w[i + 1] + lr * err * x)));
       samples++;
       insert.run(now(), ip, JSON.stringify(v), label, source);
     },
@@ -42,7 +43,7 @@ export function createMl({ db, file = "data/model.json", lr = 0.05, now = () => 
       mtime = m;
       try {
         const j = JSON.parse(readFileSync(file, "utf8"));
-        if (Array.isArray(j.weights) && j.weights.length === PRIOR.length) [w, version] = [j.weights, j.version ?? version + 1];
+        if (Array.isArray(j.weights) && j.weights.length === PRIOR.length && j.weights.every(Number.isFinite)) [w, version] = [j.weights, j.version ?? version + 1];
       } catch {} // half-written file: keep current weights, try again on the next change
     },
     save: () => writeFileSync(file, JSON.stringify({ version, weights: w })),

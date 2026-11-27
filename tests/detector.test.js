@@ -250,3 +250,45 @@ test("humans browsing varied pages, and a small group of steady API clients, are
   det.tick();
   expect(det.blocks().length).toBe(0);
 });
+
+import { inAllowlist } from "../shield/src/rules.js";
+
+test("allowlist accepts exact IPs and IPv4 CIDRs", () => {
+  expect(inAllowlist(["10.1.2.0/24"], "10.1.2.77")).toBe(true);
+  expect(inAllowlist(["10.1.2.0/24"], "10.1.3.1")).toBe(false);
+  expect(inAllowlist(["1.2.3.4"], "1.2.3.4")).toBe(true);
+  expect(inAllowlist(["0.0.0.0/0"], "8.8.8.8")).toBe(true);
+});
+
+test("loopback (the proxy's own address) is never blocked, even when spoofed into a flood", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const d = createDetector({ cfg, metrics: createMetrics({ now }), db: openDb(":memory:"), now });
+  for (let i = 0; i < 100; i++) expect(d.check(req("127.0.0.1")).action).toBe("allow");
+  expect(d.blocks().length).toBe(0);
+});
+
+test("strikes decay after quiet time, so an old block does not escalate a new one forever", () => {
+  const { d, clock } = setup();
+  for (let i = 0; i < 21; i++) d.check(req("5.5.5.5"));
+  clock.t += 700000; // longer than strikeDecayMs (10 min)
+  d.tick();
+  for (let i = 0; i < 21; i++) d.check(req("5.5.5.5"));
+  expect(d.blocks()[0].strikes).toBe(1);
+});
+
+test("a long-lived block does not hold the site in attack mode once triggers stop", () => {
+  const { d, clock } = setup();
+  for (let r = 0; r < 4; r++) for (let u = 0; u < 5; u++) for (let i = 0; i < 21; i++) d.check(req(`4.4.${r}.${u}`));
+  expect(d.state.mode).toBe("under_attack");
+  clock.t += 6000; // calmMs is 5s in this config; blocks (10s+) are still active
+  d.tick();
+  expect(d.blocks().length).toBeGreaterThan(0);
+  expect(d.state.mode).toBe("normal");
+});
+
+test("baseline memory is capped under a unique-path spray", () => {
+  const { d, clock } = setup();
+  for (let i = 0; i < 3000; i++) { d.check(req(`3.3.${i % 200}.${i % 250}`, "/spray" + i)); if (i % 50 === 0) { clock.t += 1000; d.tick(); } }
+  expect(d.baselineSize?.() ?? 0).toBeLessThanOrEqual(2000);
+});

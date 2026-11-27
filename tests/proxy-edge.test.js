@@ -23,7 +23,7 @@ function stack(port, backendFetch, detectorCfg = {}) {
   const backend = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : backendFetch(r)) });
   const db = openDb(":memory:");
   const metrics = createMetrics();
-  const detector = createDetector({ cfg: { ...config.detector, ...detectorCfg }, metrics, db });
+  const detector = createDetector({ cfg: { ...config.detector, ...detectorCfg }, metrics, db, protect: () => false });
   const cfg = { ...config, proxyPort: port, upstreams: [`127.0.0.1:${backend.port}`], detector: { ...config.detector, ...detectorCfg } };
   const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
   return { proxy, backend, detector, stop() { proxy.stop(); backend.stop(true); } };
@@ -84,7 +84,7 @@ test("slowloris: a connection that never finishes its headers is dropped and rep
   const backend = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : new Response("hello")) });
   const db = openDb(":memory:");
   const metrics = createMetrics();
-  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
   const cfg = { ...config, proxyPort: 18107, headerTimeoutMs: 150, upstreams: [`127.0.0.1:${backend.port}`] };
   const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
   try {
@@ -117,7 +117,7 @@ test("backend failure: requests fail over, 502 when all are down, and service re
   const a = mk(), b = mk();
   const db = openDb(":memory:");
   const metrics = createMetrics();
-  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
   const cfg = { ...config, proxyPort: 18110, upstreams: [`127.0.0.1:${a.port}`, `127.0.0.1:${b.port}`] };
   const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
   const hit = (n) => raw(18110, `GET /n${n} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 9.9.${n % 250}.1\r\n\r\n`);
@@ -138,7 +138,7 @@ test("slow POST: a body that stops arriving is dropped by the body timeout", asy
   const backend = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : new Response("hello")) });
   const db = openDb(":memory:");
   const metrics = createMetrics();
-  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
   const cfg = { ...config, proxyPort: 18111, bodyTimeoutMs: 150, upstreams: [`127.0.0.1:${backend.port}`] };
   const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
   try {
@@ -188,7 +188,7 @@ test("X-Forwarded-For is ignored unless enabled, and only the right-most untrust
     const backend = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : new Response(r.headers.get("x-forwarded-for"))) });
     const db = openDb(":memory:");
     const metrics = createMetrics();
-    const detector = createDetector({ cfg: config.detector, metrics, db });
+    const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
     const cfg = { ...config, proxyPort: port, upstreams: [`127.0.0.1:${backend.port}`], ...extra };
     const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
     return { stop() { proxy.stop(); backend.stop(true); } };
