@@ -29,9 +29,11 @@ export const config = {
     fpMinReqs: num("FP_MIN_REQS", 150),
     surgeMin: num("SURGE_MIN", 120), // requests per window to one path before it can count as a surge
     surgeFactor: num("SURGE_FACTOR", 6), // ...and this many times its learned baseline
+    regularMinReqs: num("REGULAR_MIN_REQS", 8), // requests per host in the window before its timing is judged
     regularMinIps: num("REGULAR_MIN_IPS", 8), // hosts that must act metronomically on one page at once
     regularMaxCv: num("REGULAR_MAX_CV", 0.3), // gap variation below this = scripted
     maxConnsPerIp: num("MAX_CONNS_PER_IP", 40),
+    strikeDecayMs: num("STRIKE_DECAY_MS", 600000), // quiet time after which a host's repeat-offender count resets
     blockTtlMs: num("BLOCK_TTL_MS", 60000),
     maxBlockTtlMs: num("MAX_BLOCK_TTL_MS", 600000),
     calmMs: num("CALM_MS", 10000), // quiet time before leaving under-attack mode
@@ -39,6 +41,7 @@ export const config = {
     mlMinReqs: num("ML_MIN_REQS", 15), // ignore IPs with fewer requests in the window
     globalRps: num("GLOBAL_RPS", 300),
   },
+  maxUpstreamInflight: num("MAX_UPSTREAM_INFLIGHT", 200), // concurrent backend calls before answering 503
   headerTimeoutMs: num("HEADER_TIMEOUT_MS", 4000),
   bodyTimeoutMs: num("BODY_TIMEOUT_MS", 5000),
 };

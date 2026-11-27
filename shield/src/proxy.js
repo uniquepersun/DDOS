@@ -93,7 +93,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
   function clientIp(peerIp, xff) {
     if (!cfg.trustXff || !xff) return peerIp;
     const hops = xff.split(",").map((x) => x.trim());
-    for (let i = hops.length - 1; i >= 0; i--) if (!(cfg.trustedProxies ?? []).includes(hops[i])) return isIP(hops[i]) ? hops[i] : peerIp;
+    for (let i = hops.length - 1; i >= 0; i--) if (!cfg.trustedProxies.includes(hops[i])) return isIP(hops[i]) ? hops[i] : peerIp;
     return peerIp;
   }
 
@@ -151,7 +151,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     const call = () => forward(method, target, fwdHeaders, body);
     let res;
     if (cacheable && inflight.has(key)) res = await inflight.get(key);
-    else if (active >= (cfg.maxUpstreamInflight ?? 200)) {
+    else if (active >= cfg.maxUpstreamInflight) {
       sendText(socket, 503, "backend busy\n", { "retry-after": "2" });
       return done(503);
     } else {

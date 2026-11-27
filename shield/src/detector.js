@@ -117,14 +117,14 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     //    Catches floods that stay at normal volume and change user-agent per host.
     const regular = new Map(); // path -> ips
     for (const [ip, w] of win) {
-      if (blocks.has(ip) || allow.has(ip) || w.times.length < (cfg.regularMinReqs ?? 8)) continue;
+      if (blocks.has(ip) || allow.has(ip) || w.times.length < cfg.regularMinReqs) continue;
       const pc = pathCounts(w);
-      if (topShare(pc) < 0.9 || gapCv(w.times) > (cfg.regularMaxCv ?? 0.3)) continue;
+      if (topShare(pc) < 0.9 || gapCv(w.times) > (cfg.regularMaxCv)) continue;
       const top = [...pc.entries()].sort((a, b) => b[1] - a[1])[0][0];
       regular.set(top, [...(regular.get(top) ?? []), ip]);
     }
     for (const [path, ips] of regular) {
-      if (ips.length >= (cfg.regularMinIps ?? 8))
+      if (ips.length >= (cfg.regularMinIps))
         for (const ip of ips) block(ip, "regular_botnet", `${ips.length} hosts hit ${path} at machine-regular intervals`, win.get(ip).times[0]);
     }
   }
@@ -160,7 +160,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     const t = now();
     const w = win.get(ip);
     const old = strikes.get(ip);
-    const n = (old && t - old.last < (cfg.strikeDecayMs ?? 600000) ? old.n : 0) + 1;
+    const n = (old && t - old.last < (cfg.strikeDecayMs) ? old.n : 0) + 1;
     strikes.set(ip, { n, last: t });
     const ttlMs = Math.min(cfg.blockTtlMs * 2 ** (n - 1), cfg.maxBlockTtlMs);
     const { lastInsertRowid } = qInsertBlock.run(ip, rule, detail, t, t + ttlMs, ttlMs, n);
@@ -246,10 +246,10 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
         return { action: "block", rule: "ip_rate" };
       }
       let mlScore;
-      if (ml && w.times.length >= (cfg.mlMinReqs ?? 15)) {
+      if (ml && w.times.length >= (cfg.mlMinReqs)) {
         const v = features(w.times, w.reqs, cfg);
         mlScore = ml.score(v);
-        if (mlScore > (cfg.mlThreshold ?? 0.8)) {
+        if (mlScore > (cfg.mlThreshold)) {
           block(ip, "ml_anomaly", `anomaly score ${mlScore.toFixed(2)} at ${w.times.length} requests/window`, w.times[0]);
           return { action: "block", rule: "ml_anomaly", mlScore };
         }
@@ -267,7 +267,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       }
       for (const [ip, hits] of slowHits) if (!hits.length || hits.at(-1) < t - 30000) slowHits.delete(ip);
       for (const [ip, at] of calmSeen) if (t - at > 120000) calmSeen.delete(ip);
-      for (const [ip, st] of strikes) if (t - st.last > (cfg.strikeDecayMs ?? 600000) && !blocks.has(ip)) strikes.delete(ip);
+      for (const [ip, st] of strikes) if (t - st.last > (cfg.strikeDecayMs) && !blocks.has(ip)) strikes.delete(ip);
       crossClientRules(t);
       if (ml) {
         ml.reload();

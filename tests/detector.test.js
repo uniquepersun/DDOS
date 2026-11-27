@@ -3,7 +3,7 @@ import { createDetector } from "../shield/src/detector.js";
 import { createMetrics } from "../shield/src/metrics.js";
 import { openDb } from "../shield/src/db.js";
 
-const cfg = { windowMs: 5000, ipLimit: 20, softLimit: 8, blockTtlMs: 10000, maxBlockTtlMs: 40000, calmMs: 5000, globalRps: 1000 };
+const cfg = { regularMinReqs: 8, regularMinIps: 8, regularMaxCv: 0.3, strikeDecayMs: 600000, mlMinReqs: 15, mlThreshold: 0.8, windowMs: 5000, ipLimit: 20, softLimit: 8, blockTtlMs: 10000, maxBlockTtlMs: 40000, calmMs: 5000, globalRps: 1000 };
 
 function setup() {
   const clock = { t: 1_000_000 };
