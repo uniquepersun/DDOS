@@ -12,7 +12,7 @@ test("flood through the proxy gets blocked, the site stays up for others, and th
   const metrics = createMetrics();
   const detector = createDetector({ cfg: { ...config.detector, ipLimit: 20 }, metrics, db });
   const log = () => {};
-  const cfg = { ...config, proxyPort: 18080, dashboardPort: 18000, upstreams: [`127.0.0.1:${backend.port}`] };
+  const cfg = { ...config, trustXff: true, proxyPort: 18080, dashboardPort: 18000, upstreams: [`127.0.0.1:${backend.port}`] };
   const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log });
   const api = startApi({ cfg, db, metrics, detector, proxy, log });
   const hit = (ip) => fetch("http://127.0.0.1:18080/x", { headers: { "x-forwarded-for": ip } });

@@ -155,3 +155,49 @@ test("HEAD responses carry the backend's content-length and no body", async () =
     expect(out.endsWith("\r\n\r\n")).toBe(true);
   } finally { s.stop(); }
 });
+
+test("hostile request shapes never take the backend out of rotation (bad method, control chars, duplicate/garbage content-length, TE)", async () => {
+  const s = stack(18113, () => new Response("hello"));
+  try {
+    const expectStatus = async (req, code) => expect(await raw(18113, req)).toContain(` ${code} `);
+    await expectStatus("TRACE / HTTP/1.1\r\nHost: x\r\n\r\n", 405);
+    await expectStatus("G@T / HTTP/1.1\r\nHost: x\r\n\r\n", 405);
+    await expectStatus("GET / HTTP/1.1\r\nHost: x\r\nX-A: a\nb\r\n\r\n", 400);
+    await expectStatus("GET / HTTP/1.1\r\nHost: x\r\nX-A: a\x00b\r\n\r\n", 400);
+    await expectStatus("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabc", 400);
+    await expectStatus("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1e3\r\n\r\nabc", 400);
+    await expectStatus("POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 501);
+    expect(s.proxy.upstreams[0].healthy).toBe(true);
+    await expectStatus("GET /ok HTTP/1.1\r\nHost: x\r\n\r\n", 200);
+  } finally { s.stop(); }
+});
+
+test("a slow backend answer does not demote the backend; 100 unique query strings do not fill the cache", async () => {
+  const s = stack(18114, async (r) => { if (new URL(r.url).pathname === "/slow") await Bun.sleep(300); return new Response("ok"); });
+  try {
+    await raw(18114, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n");
+    expect(s.proxy.upstreams[0].healthy).toBe(true);
+    for (let i = 0; i < 100; i++) await raw(18114, `GET /p?x=${i} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 5.5.${i}.1\r\n\r\n`);
+    expect([...s.proxy.cache.keys()].filter((k) => k.includes("?")).length).toBe(0);
+  } finally { s.stop(); }
+}, 30000);
+
+test("X-Forwarded-For is ignored unless enabled, and only the right-most untrusted valid hop is used", async () => {
+  const seen = [];
+  const mk = (port, extra) => {
+    const backend = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : new Response(r.headers.get("x-forwarded-for"))) });
+    const db = openDb(":memory:");
+    const metrics = createMetrics();
+    const detector = createDetector({ cfg: config.detector, metrics, db });
+    const cfg = { ...config, proxyPort: port, upstreams: [`127.0.0.1:${backend.port}`], ...extra };
+    const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
+    return { stop() { proxy.stop(); backend.stop(true); } };
+  };
+  const off = mk(18115, { trustXff: false }), on = mk(18116, { trustXff: true, trustedProxies: ["10.0.0.9"] });
+  try {
+    const body = (o) => o.split("\r\n\r\n")[1];
+    expect(body(await raw(18115, "GET /a HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n"))).toBe("127.0.0.1");
+    expect(body(await raw(18116, "GET /b HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 6.6.6.6, 1.2.3.4, 10.0.0.9\r\n\r\n"))).toBe("1.2.3.4");
+    expect(body(await raw(18116, "GET /c HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: not-an-ip\r\n\r\n"))).toBe("127.0.0.1");
+  } finally { off.stop(); on.stop(); }
+}, 15000);

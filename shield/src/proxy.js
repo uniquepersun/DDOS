@@ -1,10 +1,14 @@
+import { isIP } from "node:net";
 import { config } from "./config.js";
 
-const REASONS = { 200: "OK", 400: "Bad Request", 403: "Forbidden", 413: "Payload Too Large", 404: "Not Found", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable" };
+const REASONS = { 200: "OK", 400: "Bad Request", 403: "Forbidden", 405: "Method Not Allowed", 501: "Not Implemented", 413: "Payload Too Large", 404: "Not Found", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable" };
 const enc = new TextEncoder();
 const dec = new TextDecoder("latin1");
 const MAX_HEAD = 16 * 1024;
 const MAX_BODY = 64 * 1024;
+const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+const HOP_BY_HOP = ["host", "connection", "content-length", "transfer-encoding", "te", "upgrade", "keep-alive", "proxy-connection", "trailer"];
+const MAX_FIELD = 256; // path / user-agent kept in state and logs
 const CACHE_TTL_MS = 5000;
 const STALE_MS = 60000;
 
@@ -47,10 +51,11 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
           method, headers, body: body?.length ? body : undefined, redirect: "manual", signal: AbortSignal.timeout(5000),
         });
         return { status: res.status, headers: res.headers, body: new Uint8Array(await res.arrayBuffer()) };
-      } catch {
-        u.healthy = false;
+      } catch (err) {
+        // only a refused/reset connection says the backend is down; a slow answer or a bad request must not take it out of rotation
+        if (/refused|reset|closed|unreachable|ECONN|EHOST/i.test(`${err?.code} ${err?.message}`) && err?.name !== "TimeoutError") u.healthy = false;
         tried = u;
-        log("warn", "upstream failed, failing over", { upstream: u.addr });
+        log("warn", "upstream failed, failing over", { upstream: u.addr, err: String(err?.code ?? err?.name) });
       }
     }
     return null;
@@ -67,23 +72,35 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
   const sendText = (socket, status, text, extra = {}) => send(socket, status, { "content-type": "text/plain; charset=utf-8", ...extra }, enc.encode(text));
 
   function parseHead(text) {
+    if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\n(?!$)/.test(text.replace(/\r\n/g, ""))) return { bad: "control characters in request head" };
     const [line, ...rest] = text.split("\r\n");
     const [method, target] = line.split(" ");
     if (!method || !target) return null;
     const headers = {};
     for (const l of rest) {
       const i = l.indexOf(":");
-      if (i > 0) headers[l.slice(0, i).trim().toLowerCase()] = l.slice(i + 1).trim();
+      if (i <= 0) continue;
+      const k = l.slice(0, i).trim().toLowerCase();
+      if (k === "content-length" && k in headers) return { bad: "duplicate content-length" };
+      headers[k] = l.slice(i + 1).trim();
     }
     return { method, target, headers };
+  }
+
+  /** Source address to judge. XFF is honoured only when enabled, and then only the right-most hop not added by one of our own proxies. */
+  function clientIp(peerIp, xff) {
+    if (!cfg.trustXff || !xff) return peerIp;
+    const hops = xff.split(",").map((x) => x.trim());
+    for (let i = hops.length - 1; i >= 0; i--) if (!(cfg.trustedProxies ?? []).includes(hops[i])) return isIP(hops[i]) ? hops[i] : peerIp;
+    return peerIp;
   }
 
   async function handle(socket, peerIp, req, body) {
     const t0 = performance.now();
     const { method, target, headers } = req;
-    const ip = cfg.trustXff && headers["x-forwarded-for"] ? headers["x-forwarded-for"].split(",")[0].trim() : peerIp;
-    const path = target.split("?")[0];
-    const ua = headers["user-agent"] ?? "";
+    const ip = clientIp(peerIp, headers["x-forwarded-for"]);
+    const path = target.split("?")[0].slice(0, MAX_FIELD);
+    const ua = (headers["user-agent"] ?? "").slice(0, MAX_FIELD);
     const verdict = detector.check({ ip, path, ua, method, headers });
     const done = (status, extra = {}) => {
       const latency = performance.now() - t0;
@@ -107,10 +124,19 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
       sendText(socket, 400, "bad request target\n");
       return done(400);
     }
+    if (!METHODS.has(method)) {
+      sendText(socket, 405, "method not allowed\n", { allow: [...METHODS].join(", ") });
+      return done(405);
+    }
+    if (headers["transfer-encoding"]) { // chunked bodies are not supported; refusing beats mis-framing the request
+      sendText(socket, 501, "transfer-encoding not supported\n");
+      return done(501);
+    }
     // requests carrying credentials are per-user: never answer them from, or store them in, the shared cache
     const personal = !!(headers.cookie || headers.authorization);
     const key = target;
-    const hit = method === "GET" && !personal ? cache.get(key) : null;
+    const cacheable = method === "GET" && !personal && !target.includes("?"); // unique query strings would bypass and then evict the cache
+    const hit = cacheable ? cache.get(key) : null;
     const fresh = hit && Date.now() - hit.at < (detector.state.mode === "under_attack" ? STALE_MS : CACHE_TTL_MS);
     if (fresh) {
       send(socket, hit.status, { ...hit.headers, "x-cache": "HIT" }, hit.body);
@@ -118,9 +144,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     }
 
     const fwdHeaders = { ...headers, "x-forwarded-for": ip };
-    delete fwdHeaders.host;
-    delete fwdHeaders.connection;
-    delete fwdHeaders["content-length"];
+    for (const h of HOP_BY_HOP) delete fwdHeaders[h];
     const res = await forward(method, target, fwdHeaders, body);
     if (!res) {
       if (hit) {
@@ -136,7 +160,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     const cookies = res.headers.getSetCookie();
     if (cookies.length) outHeaders["set-cookie"] = cookies;
     const shareable = !cookies.length && !/private|no-store/i.test(outHeaders["cache-control"] ?? "") && !personal;
-    if (method === "GET" && res.status === 200 && shareable && res.body.length < 256 * 1024) {
+    if (cacheable && res.status === 200 && shareable && res.body.length < 256 * 1024) {
       cache.set(key, { at: Date.now(), status: res.status, headers: outHeaders, body: res.body });
       if (cache.size > 500) cache.delete(cache.keys().next().value);
     }
@@ -146,6 +170,10 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
 
   function stall(socket, st, kind) {
     if (st.handled && kind === "slowloris") return;
+    if (kind === "slowloris" && !st.buf.length) { // idle pre-connected browser socket: close quietly, not an attack signal
+      st.handled = true;
+      return socket.terminate();
+    }
     metrics.recordSlow();
     detector.slow(st.ip, kind);
     metrics.emit({ kind: "slow", ip: st.ip, rule: kind });
@@ -192,10 +220,15 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
           }
           return;
         }
-        const req = parseHead(dec.decode(st.buf.subarray(0, headEnd)));
-        if (!req) {
+        if (headEnd > MAX_HEAD) {
           st.handled = true;
-          return socket.end();
+          return sendText(socket, 431, "headers too large\n");
+        }
+        const req = parseHead(dec.decode(st.buf.subarray(0, headEnd)));
+        if (!req || req.bad || (req.headers["content-length"] !== undefined && !/^\d+$/.test(req.headers["content-length"]))) {
+          st.handled = true;
+          clearTimeout(st.timer);
+          return req ? sendText(socket, 400, `bad request: ${req.bad ?? "invalid content-length"}\n`) : socket.end();
         }
         const declared = Number(req.headers["content-length"] ?? 0) || 0;
         if (declared > MAX_BODY || declared < 0) { // never forward a truncated body: reject it

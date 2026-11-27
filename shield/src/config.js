@@ -1,5 +1,9 @@
 // All tunables in one place. Override with env vars, e.g. SHIELD_PORT=8081.
-const num = (k, d) => (process.env[k] !== undefined ? Number(process.env[k]) : d);
+// a non-numeric env var must not become NaN (every comparison with NaN is false, which silently disables limits)
+const num = (k, d) => {
+  const v = Number(process.env[k]);
+  return process.env[k] !== undefined && Number.isFinite(v) ? v : d;
+};
 const str = (k, d) => process.env[k] ?? d;
 
 export const config = {
@@ -11,9 +15,10 @@ export const config = {
   retentionHours: num("RETENTION_HOURS", 24),
   dbPath: str("DB_PATH", "data/shield.db"),
   logDir: str("LOG_DIR", "data/logs"),
-  // Demo mode trusts X-Forwarded-For so a single laptop can simulate a botnet. Turn off in production.
-  trustXff: str("TRUST_XFF", "1") === "1",
-  allowlist: str("ALLOWLIST", "").split(",").filter(Boolean),
+  // X-Forwarded-For is client-controlled. Off by default; set TRUST_XFF=1 only for a one-laptop demo, or behind a proxy listed in TRUSTED_PROXIES.
+  trustXff: str("TRUST_XFF", "0") === "1",
+  trustedProxies: str("TRUSTED_PROXIES", "").split(",").map((x) => x.trim()).filter(Boolean),
+  allowlist: str("ALLOWLIST", "").split(",").map((x) => x.trim()).filter(Boolean),
   serverLocation: { name: str("SERVER_CITY", "Bengaluru"), lat: num("SERVER_LAT", 12.97), lng: num("SERVER_LNG", 77.59) },
   detector: {
     windowMs: num("WINDOW_MS", 5000),
