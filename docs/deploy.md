@@ -22,3 +22,15 @@ sudo systemctl enable --now backend@9001 backend@9002 shield
 Connection caps and blocks are per source address. If many real users share one (office NAT, a load balancer in front,
 or all simulated clients coming from one laptop), raise `MAX_CONNS_PER_IP` (default 40) or add that address to `ALLOWLIST`.
 In a local soak test, 150 concurrent clients from 127.0.0.1 were all refused as a connection flood; 30 concurrent clients ran clean.
+
+## Keep the backends behind the shield
+Backends bind to all interfaces by default, so anyone who can reach them directly bypasses the shield. On each backend host allow only the shield:
+```sh
+sudo nft add table inet backend
+sudo nft add chain inet backend input '{ type filter hook input priority 0; policy accept; }'
+sudo nft add rule inet backend input tcp dport '{ 9001, 9002 }' ip saddr != <shield-ip> drop
+```
+(or bind the backends to a private interface). Terminate TLS in front of the shield.
+
+## High availability
+Run a second shield node and put a floating IP or load balancer in front; have it poll `GET /__shield/healthz` (200 while a backend is up, 503 otherwise). Each node keeps its own blocks.
