@@ -111,3 +111,25 @@ test("a body larger than the limit is rejected with 413, not silently truncated"
     expect(got).toBe(-1); // never reached the backend
   } finally { s.stop(); }
 });
+
+test("backend failure: requests fail over, 502 when all are down, and service recovers when one returns", async () => {
+  const mk = (port = 0) => Bun.serve({ port, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : new Response("up " + r.url.length)) });
+  const a = mk(), b = mk();
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const cfg = { ...config, proxyPort: 18110, upstreams: [`127.0.0.1:${a.port}`, `127.0.0.1:${b.port}`] };
+  const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
+  const hit = (n) => raw(18110, `GET /n${n} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 9.9.${n % 250}.1\r\n\r\n`);
+  let b2;
+  try {
+    a.stop(true);
+    for (let i = 0; i < 6; i++) expect(await hit(i)).toContain("200"); // failover, no errors seen by clients
+    const bPort = b.port;
+    b.stop(true);
+    expect(await hit(100)).toContain("502");
+    b2 = mk(bPort);
+    await Bun.sleep(2600); // health poll interval is 2s
+    expect(await hit(101)).toContain("200");
+  } finally { proxy.stop(); a.stop(true); b.stop(true); b2?.stop(true); }
+}, 20000);

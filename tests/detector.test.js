@@ -162,3 +162,38 @@ test("reset closes an open incident with a sane recovery time", () => {
   d.reset();
   expect(db.query("SELECT recovery_ms FROM incidents").get().recovery_ms).toBeLessThan(60000);
 });
+
+test("allowlisted IPs are never blocked, however hard they hit", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const d = createDetector({ cfg, metrics: createMetrics({ now }), db: openDb(":memory:"), now, allowlist: ["10.0.0.1"] });
+  for (let i = 0; i < 500; i++) expect(d.check(req("10.0.0.1")).action).toBe("allow");
+  expect(d.blocks().length).toBe(0);
+});
+
+test("repeat offenders get doubling block times capped at the maximum", () => {
+  const { d, clock } = setup();
+  const ttls = [];
+  for (let round = 0; round < 5; round++) {
+    for (let i = 0; i < 21; i++) d.check(req("5.5.5.5"));
+    ttls.push(d.blocks()[0].ttlMs);
+    clock.t += d.blocks()[0].ttlMs + 1;
+    d.tick();
+    clock.t += 6000; // let the request window drain
+  }
+  expect(ttls).toEqual([10000, 20000, 40000, 40000, 40000]);
+});
+
+test("unblock and reset are idempotent and safe on an idle detector", () => {
+  const { d } = setup();
+  expect(d.unblock("9.9.9.9")).toBe(false);
+  d.reset();
+  d.reset();
+  expect(d.state.mode).toBe("normal");
+});
+
+test("odd inputs (empty UA, IPv6, missing path) never throw", () => {
+  const { d } = setup();
+  for (const r of [{ ip: "::1", path: "/", ua: "" }, { ip: "2001:db8::1", path: "", ua: undefined }, { ip: "", path: "/x", ua: "a" }])
+    expect(() => { d.check(r); d.tick(); }).not.toThrow();
+});
