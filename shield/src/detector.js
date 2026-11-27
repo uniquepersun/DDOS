@@ -16,6 +16,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   const baseline = new Map(); // path -> EWMA of requests per window in normal times
   const state = { mode: "normal", incident: null, lastTrigger: 0, surgePaths: [], periodic: null };
   const surgeAnnounced = new Set();
+  const surgeLabelled = new Set(); // ips already used as positive examples in the current surge
   let tickN = 0;
   let lastPeriodicAlert = 0;
 
@@ -66,10 +67,17 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       perPath.set(p, e);
     }
     state.surgePaths = [];
+    if (!state.incident) surgeLabelled.clear();
     for (const [path, e] of perPath) {
       const base = baseline.get(path) ?? 0;
       if (e.n > Math.max(cfg.surgeMin, cfg.surgeFactor * base) && e.ips.size >= 3) {
         state.surgePaths.push({ path, count: e.n, baseline: Math.round(base), ips: e.ips.size });
+        // novel attack: no rule blocked these clients, but they are the heavy hitters of a confirmed surge.
+        // Label them as attackers once so the model learns this shape (needs 10+ hits so a flash crowd of one-page visitors is not labelled)
+        if (ml) for (const [ip, w] of win) {
+          if (blocks.has(ip) || allow.has(ip) || surgeLabelled.has(ip)) continue;
+          if (w.reqs.filter((x) => x === path).length >= 10) { surgeLabelled.add(ip); ml.learn(ip, features(w.times, w.reqs, cfg), 1, "surge"); }
+        }
         openIncident("endpoint_surge");
         setMode("under_attack");
         if (!surgeAnnounced.has(path)) {
@@ -128,13 +136,13 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
 
   function block(ip, rule, detail, firstSeen) {
     const t = now();
+    const w = win.get(ip);
     const n = (strikes.get(ip) ?? 0) + 1;
     strikes.set(ip, n);
     const ttlMs = Math.min(cfg.blockTtlMs * 2 ** (n - 1), cfg.maxBlockTtlMs);
     const { lastInsertRowid } = qInsertBlock.run(ip, rule, detail, t, t + ttlMs, ttlMs, n);
-    blocks.set(ip, { id: Number(lastInsertRowid), ip, rule, detail, createdAt: t, expiresAt: t + ttlMs, ttlMs, strikes: n });
+    blocks.set(ip, { id: Number(lastInsertRowid), ip, rule, detail, createdAt: t, expiresAt: t + ttlMs, ttlMs, strikes: n, vec: w && ml ? features(w.times, w.reqs, cfg) : null });
     // rule verdicts are the training labels; skip ml's own blocks so the model cannot reinforce itself
-    const w = win.get(ip);
     if (ml && w && rule !== "ml_anomaly") ml.learn(ip, features(w.times, w.reqs, cfg), 1);
     openIncident(rule, firstSeen);
     state.incident.blockedIps.add(ip);
@@ -148,6 +156,11 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     const b = blocks.get(ip);
     if (!b) return false;
     blocks.delete(ip);
+    if (reason === "manual") {
+      // an operator releasing a block is a correction: teach the model this pattern was legitimate and forgive past strikes
+      if (ml && b.vec) ml.learn(ip, b.vec, 0, "feedback");
+      strikes.delete(ip);
+    }
     qReleaseBlock.run(now(), b.id);
     metrics.emit({ kind: "unblock", ip, reason });
     onUnblock(ip);

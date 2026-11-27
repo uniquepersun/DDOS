@@ -197,3 +197,33 @@ test("odd inputs (empty UA, IPv6, missing path) never throw", () => {
   for (const r of [{ ip: "::1", path: "/", ua: "" }, { ip: "2001:db8::1", path: "", ua: undefined }, { ip: "", path: "/x", ua: "a" }])
     expect(() => { d.check(r); d.tick(); }).not.toThrow();
 });
+
+function withMl(extra = {}) {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const learned = [];
+  const ml = { score: () => 0, learn: (ip, v, label, source) => learned.push({ ip, label, source }), reload() {} };
+  const d = createDetector({ cfg: { ...cfg, ...extra }, metrics: createMetrics({ now }), db: openDb(":memory:"), now, ml });
+  return { d, clock, learned };
+}
+
+test("manually unblocking an IP is learned as a false positive and forgives its strikes", () => {
+  const { d, learned } = withMl();
+  for (let i = 0; i < 21; i++) d.check(req("6.6.6.6"));
+  expect(learned.filter((l) => l.label === 1).length).toBe(1);
+  expect(d.unblock("6.6.6.6", "manual")).toBe(true);
+  expect(learned.at(-1)).toMatchObject({ ip: "6.6.6.6", label: 0, source: "feedback" });
+  for (let i = 0; i < 21; i++) d.check(req("6.6.6.6"));
+  expect(d.blocks()[0].strikes).toBe(1); // strikes were reset, so no escalated TTL
+});
+
+test("heavy hitters of an endpoint surge are learned as attackers even if no rule blocked them", () => {
+  const { d, clock, learned } = withMl({ surgeMin: 60, surgeFactor: 6, ipLimit: 1000, softLimit: 1000, subnetLimit: 100000, fpMinReqs: 100000 });
+  for (let r = 0; r < 12; r++) for (let u = 0; u < 8; u++) { clock.t += 20; d.check(req(`7.${u}.0.1`, "/hot")); }
+  d.tick();
+  const hits = learned.filter((l) => l.source === "surge");
+  expect(hits.length).toBe(8);
+  expect(hits.every((l) => l.label === 1)).toBe(true);
+  d.tick();
+  expect(learned.filter((l) => l.source === "surge").length).toBe(8); // labelled once per surge, not every tick
+});
