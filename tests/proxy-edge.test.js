@@ -79,3 +79,35 @@ test("chunked request bodies and garbage do not hang or crash the proxy", async 
     expect(await raw(18105, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
   } finally { s.stop(); }
 });
+
+test("slowloris: a connection that never finishes its headers is dropped and repeat offenders blocked", async () => {
+  const backend = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : new Response("hello")) });
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const cfg = { ...config, proxyPort: 18107, headerTimeoutMs: 150, upstreams: [`127.0.0.1:${backend.port}`] };
+  const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
+  try {
+    for (let i = 0; i < 3; i++) await raw(18107, "GET /slow HTTP/1.1\r\nHost: x\r\n"); // never sends the blank line
+    expect(metrics.counters.slow).toBeGreaterThanOrEqual(3);
+    expect(detector.isBlocked("127.0.0.1")).toBe(true);
+  } finally { proxy.stop(); backend.stop(true); }
+}, 15000);
+
+test("oversized headers get 431 and do not exhaust memory", async () => {
+  const s = stack(18108, () => new Response("hello"));
+  try {
+    const out = await raw(18108, "GET / HTTP/1.1\r\nX-Big: " + "a".repeat(40000));
+    expect(out).toContain("431");
+  } finally { s.stop(); }
+});
+
+test("a body larger than the limit is rejected with 413, not silently truncated", async () => {
+  let got = -1;
+  const s = stack(18109, async (r) => { got = (await r.text()).length; return new Response("ok"); });
+  try {
+    const out = await raw(18109, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\n" + "a".repeat(100000));
+    expect(out).toContain("413");
+    expect(got).toBe(-1); // never reached the backend
+  } finally { s.stop(); }
+});

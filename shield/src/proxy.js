@@ -1,6 +1,6 @@
 import { config } from "./config.js";
 
-const REASONS = { 200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable" };
+const REASONS = { 200: "OK", 400: "Bad Request", 403: "Forbidden", 413: "Payload Too Large", 404: "Not Found", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable" };
 const enc = new TextEncoder();
 const dec = new TextDecoder("latin1");
 const MAX_HEAD = 16 * 1024;
@@ -196,7 +196,13 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
           st.handled = true;
           return socket.end();
         }
-        const len = Math.min(Number(req.headers["content-length"] ?? 0) || 0, MAX_BODY);
+        const declared = Number(req.headers["content-length"] ?? 0) || 0;
+        if (declared > MAX_BODY || declared < 0) { // never forward a truncated body: reject it
+          st.handled = true;
+          clearTimeout(st.timer);
+          return sendText(socket, 413, "request body too large\n");
+        }
+        const len = declared;
         const bodyStart = headEnd + 4;
         clearTimeout(st.timer);
         if (st.buf.length - bodyStart < len) {
