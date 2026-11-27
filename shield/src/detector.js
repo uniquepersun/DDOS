@@ -168,11 +168,11 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       strikes.clear();
       slowHits.clear();
       baseline.clear();
-      state.lastTrigger = 0;
       if (state.incident) {
-        saveIncident(now());
+        saveIncident(now()); // must run before lastTrigger is cleared, or recovery_ms becomes a huge epoch value
         state.incident = null;
       }
+      state.lastTrigger = 0;
       setMode("normal");
     },
 

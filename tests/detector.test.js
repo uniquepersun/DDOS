@@ -151,3 +151,14 @@ test("ML scorer blocks a repetitive client that stays under the rate limit, and 
   expect(bot).toMatchObject({ action: "block", rule: "ml_anomaly" });
   for (let i = 0; i < 30; i++) { clock.t += 150; expect(d.check(req("8.8.8.8", "/p/" + i)).action).toBe("allow"); }
 });
+
+test("reset closes an open incident with a sane recovery time", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const db = openDb(":memory:");
+  const d = createDetector({ cfg, metrics: createMetrics({ now }), db, now });
+  for (let i = 0; i < 21; i++) d.check(req("2.2.2.2"));
+  clock.t += 3000;
+  d.reset();
+  expect(db.query("SELECT recovery_ms FROM incidents").get().recovery_ms).toBeLessThan(60000);
+});
