@@ -105,10 +105,16 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
   async function handle(socket, peerIp, req, body) {
     const t0 = performance.now();
     const { method, target, headers } = req;
+    if (target === "/__shield/healthz") { // for an LB / keepalived: 200 while at least one backend is healthy
+      const up = upstreams.filter((u) => u.healthy).length;
+      return send(socket, up ? 200 : 503, { "content-type": "application/json" }, enc.encode(JSON.stringify({ status: up ? "ok" : "no healthy backend", mode: detector.state.mode, backendsUp: up })));
+    }
     const ip = clientIp(peerIp, headers["x-forwarded-for"]);
     const path = target.split("?")[0].slice(0, MAX_FIELD);
     const ua = (headers["user-agent"] ?? "").slice(0, MAX_FIELD);
-    const verdict = detector.check({ ip, path, ua, method, headers });
+    // browser fingerprint: real browsers of one version send the same UA, language, accept and header-name set; a script rarely copies all four
+    const fp = `${ua}|${(headers["accept-language"] ?? "").slice(0, 32)}|${(headers.accept ?? "").slice(0, 64)}|${Object.keys(headers).length}`;
+    const verdict = detector.check({ ip, path, ua, fp, method, headers });
     const done = (status, extra = {}) => {
       const latency = performance.now() - t0;
       const blocked = verdict.action === "block" || verdict.action === "limit";

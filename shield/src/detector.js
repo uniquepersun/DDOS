@@ -8,7 +8,7 @@ import { subnetOf, topShare, ewma, periodicSpike, gapCv, compileAllowlist, isLoo
  * Time is injected so tests can drive it with a fake clock.
  */
 export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlock = () => {}, onUnblock = () => {}, allowlist = [], ml = null, protect = isLoopback }) {
-  const win = new Map(); // ip -> { times: number[], paths: Map<path,count>, ua }
+  const win = new Map(); // ip -> { times, reqs, ua, fp }: fp is the browser fingerprint (UA + Accept-Language + Accept + header names)
   const blocks = new Map(); // ip -> { rule, detail, createdAt, expiresAt, ttlMs, strikes, id }
   const strikes = new Map(); // ip -> { n, last }: past block count (drives escalating TTL), decays after quiet time
   const slowHits = new Map(); // ip -> timestamps of timed-out (slowloris / slow POST) connections
@@ -113,15 +113,15 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     const profiles = new Map();
     for (const [ip, w] of win) {
       if (blocks.has(ip) || allow.has(ip) || w.times.length < 10) continue;
-      const p = profiles.get(w.ua) ?? { total: 0, ips: [], paths: new Map() };
+      const p = profiles.get(w.fp ?? w.ua) ?? { total: 0, ips: [], paths: new Map() };
       p.total += w.times.length;
       p.ips.push(ip);
       for (const [path, n] of pathCounts(w)) p.paths.set(path, (p.paths.get(path) ?? 0) + n);
-      profiles.set(w.ua, p);
+      profiles.set(w.fp ?? w.ua, p);
     }
     for (const [ua, p] of profiles) {
       if (p.ips.length >= cfg.fpMinIps && p.total >= cfg.fpMinReqs && topShare(p.paths) >= 0.9) {
-        for (const ip of p.ips) block(ip, "botnet_profile", `${p.ips.length} hosts share UA "${(ua || "(none)").slice(0, 40)}" and target one endpoint`, win.get(ip).times[0]);
+        for (const ip of p.ips) block(ip, "botnet_profile", `${p.ips.length} hosts share browser fingerprint "${(ua.split("|")[0] || "(none)").slice(0, 40)}" and target one endpoint`, win.get(ip).times[0]);
       }
     }
 
@@ -247,18 +247,19 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     },
 
     /** Records a request and decides what to do with it. */
-    check({ ip, path, ua }) {
+    check({ ip, path, ua, fp = ua }) {
       if (allow.has(ip)) return { action: "allow" };
       if (blocks.has(ip)) return { action: "block", rule: blocks.get(ip).rule };
       const t = now();
       let w = win.get(ip);
       if (!w) {
         if (win.size >= cfg.maxTrackedIps) win.delete(win.keys().next().value); // oldest-tracked goes first: memory stays bounded under a spoofed-source spray
-        win.set(ip, (w = { times: [], reqs: [], ua }));
+        win.set(ip, (w = { times: [], reqs: [], ua, fp }));
       }
       w.times.push(t);
       w.reqs.push(path);
       w.ua = ua;
+      w.fp = fp;
       trim(w, t);
 
       if (w.times.length > cfg.ipLimit) {

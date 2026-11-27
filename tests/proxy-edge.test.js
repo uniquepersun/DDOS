@@ -227,3 +227,14 @@ test("request head split across many tiny chunks (including inside the CRLFCRLF)
     expect(out).toContain("200");
   } finally { s.stop(); }
 }, 10000);
+
+test("shield health endpoint reports backend state without touching the backend or the detector", async () => {
+  const s = stack(0, () => new Response("hello"));
+  try {
+    const out = await raw(s.port, "GET /__shield/healthz HTTP/1.1\r\nHost: x\r\n\r\n");
+    expect(out).toContain("200");
+    expect(out).toContain('"backendsUp":1');
+    s.proxy.upstreams[0].healthy = false;
+    expect(await raw(s.port, "GET /__shield/healthz HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("503");
+  } finally { s.stop(); }
+});

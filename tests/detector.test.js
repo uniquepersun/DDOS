@@ -364,3 +364,18 @@ test("perf guard: a botnet-wide rule blocking thousands of hosts in one tick sta
   expect(d.blocks().length).toBe(3000);
   expect(performance.now() - a).toBeLessThan(1500);
 });
+
+test("botnet profile groups by full browser fingerprint: same UA but different language/headers is a different profile", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const mk = () => createDetector({ cfg: { ...cfg, ipLimit: 1e9, softLimit: 1e9, fpMinIps: 6, fpMinReqs: 90, subnetLimit: 1e9 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now });
+  const same = mk(), varied = mk();
+  for (let r = 0; r < 15; r++) for (let u = 0; u < 8; u++) {
+    clock.t += 7;
+    same.check({ ip: `13.${u}.0.1`, path: "/p", ua: "Bot", fp: "Bot|en|*/*|5" });
+    varied.check({ ip: `13.${u}.0.1`, path: "/p", ua: "Bot", fp: `Bot|lang${u}|*/*|${u}` }); // each host looks different
+  }
+  same.tick(); varied.tick();
+  expect(same.blocks().some((b) => b.rule === "botnet_profile")).toBe(true);
+  expect(varied.blocks().some((b) => b.rule === "botnet_profile")).toBe(false);
+});
