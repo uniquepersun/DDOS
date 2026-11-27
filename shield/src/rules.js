@@ -70,7 +70,7 @@ export const isLoopback = (ip) => /^127\./.test(ip) || ip === "::1" || ip === ":
 
 const ipv4ToInt = (ip) => ip.split(".").reduce((a, b) => ((a << 8) | Number(b)) >>> 0, 0);
 /** Allowlist entries are exact addresses or IPv4 CIDRs ("10.0.0.0/24"). */
-export function inAllowlist(list, ip) {
+export function inAllowlist(list, ip) { // kept for tests and one-off use; the detector uses compileAllowlist
   for (const e of list) {
     if (e === ip) return true;
     const m = /^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/.exec(e);
@@ -81,4 +81,17 @@ export function inAllowlist(list, ip) {
     }
   }
   return false;
+}
+
+/** Pre-parses allowlist entries once; returns ip => boolean (exact match is a Set lookup, CIDRs are integer mask compares). */
+export function compileAllowlist(list) {
+  const exact = new Set(), nets = [];
+  for (const e of list) {
+    const m = /^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/.exec(e);
+    if (!m) { exact.add(e); continue; }
+    const bits = Math.min(32, Number(m[2]));
+    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+    nets.push([ipv4ToInt(m[1]) & mask, mask]);
+  }
+  return (ip) => exact.has(ip) || (nets.length > 0 && /^\d+\.\d+\.\d+\.\d+$/.test(ip) && nets.some(([net, mask]) => (ipv4ToInt(ip) & mask) >>> 0 === net));
 }

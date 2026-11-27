@@ -3,6 +3,11 @@ import { config } from "./config.js";
 
 const REASONS = { 200: "OK", 400: "Bad Request", 403: "Forbidden", 405: "Method Not Allowed", 501: "Not Implemented", 413: "Payload Too Large", 404: "Not Found", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable" };
 const enc = new TextEncoder();
+/** Index of the first CRLFCRLF at or after `from`, or -1. Byte search: no decoding of the whole buffer per chunk. */
+function findHeadEnd(buf, from) {
+  for (let i = from; i + 3 < buf.length; i++) if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) return i;
+  return -1;
+}
 const dec = new TextDecoder("latin1");
 const MAX_HEAD = 16 * 1024;
 const MAX_BODY = 64 * 1024;
@@ -226,7 +231,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
         merged.set(st.buf);
         merged.set(chunk, st.buf.length);
         st.buf = merged;
-        const headEnd = dec.decode(st.buf).indexOf("\r\n\r\n");
+        const headEnd = findHeadEnd(st.buf, Math.max(0, st.buf.length - chunk.length - 3)); // scan only the new bytes (+3 for a split delimiter)
         if (headEnd < 0) {
           if (st.buf.length > MAX_HEAD) {
             st.handled = true;

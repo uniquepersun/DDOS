@@ -3,7 +3,7 @@ import { createDetector } from "../shield/src/detector.js";
 import { createMetrics } from "../shield/src/metrics.js";
 import { openDb } from "../shield/src/db.js";
 
-const cfg = { regularMinReqs: 8, regularMinIps: 8, regularMaxCv: 0.3, strikeDecayMs: 600000, mlMinReqs: 15, mlThreshold: 0.8, windowMs: 5000, ipLimit: 20, softLimit: 8, blockTtlMs: 10000, maxBlockTtlMs: 40000, calmMs: 5000, globalRps: 1000 };
+const cfg = { maxTrackedIps: 100000, oddHourWarmTicks: 600, oddHourMinRps: 40, oddHourFactor: 5, regularMinReqs: 8, regularMinIps: 8, regularMaxCv: 0.3, strikeDecayMs: 600000, mlMinReqs: 15, mlThreshold: 0.8, windowMs: 5000, ipLimit: 20, softLimit: 8, blockTtlMs: 10000, maxBlockTtlMs: 40000, calmMs: 5000, globalRps: 1000 };
 
 function setup() {
   const clock = { t: 1_000_000 };
@@ -333,4 +333,34 @@ test("long-period rule: a burst every 10 minutes is found on the coarse hour-lon
   const hit = events.find((e) => e.rule === "periodic_spike" && /long window/.test(e.detail));
   expect(hit).toBeTruthy();
   expect(hit.detail).toMatch(/every ~(5\d\d|6\d\d)s/);
+});
+
+import { compileAllowlist } from "../shield/src/rules.js";
+
+test("compiled allowlist matches exact IPs and CIDRs like inAllowlist", () => {
+  const ok = compileAllowlist(["1.2.3.4", "10.1.2.0/24", "::1"]);
+  expect(ok("1.2.3.4")).toBe(true);
+  expect(ok("10.1.2.200")).toBe(true);
+  expect(ok("10.1.3.1")).toBe(false);
+  expect(ok("::1")).toBe(true);
+  expect(compileAllowlist([])("8.8.8.8")).toBe(false);
+});
+
+test("per-source tracking is capped and evicts the oldest", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const d = createDetector({ cfg: { ...cfg, maxTrackedIps: 100 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now });
+  for (let i = 0; i < 1000; i++) d.check(req(`11.${i >> 8}.${i & 255}.1`));
+  expect(d.trackedIps()).toBeLessThanOrEqual(100);
+});
+
+test("perf guard: a botnet-wide rule blocking thousands of hosts in one tick stays fast", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const d = createDetector({ cfg: { ...cfg, ipLimit: 1e9, softLimit: 1e9 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now });
+  for (let k = 0; k < 12; k++) for (let i = 0; i < 3000; i++) { clock.t += 0.01; d.check({ ip: `12.${i >> 8}.${i & 255}.7`, path: "/p", ua: "BotNet/1.0" }); }
+  const a = performance.now();
+  d.tick();
+  expect(d.blocks().length).toBe(3000);
+  expect(performance.now() - a).toBeLessThan(1500);
 });

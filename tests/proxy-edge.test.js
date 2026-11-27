@@ -211,3 +211,19 @@ test("concurrent identical cache misses share one backend call", async () => {
     expect(calls).toBe(1);
   } finally { s.stop(); }
 }, 15000);
+
+test("request head split across many tiny chunks (including inside the CRLFCRLF) is parsed once complete", async () => {
+  const s = stack(0, () => new Response("hello"));
+  try {
+    let out = "";
+    await new Promise((resolve) => {
+      Bun.connect({ hostname: "127.0.0.1", port: s.port, socket: {
+        async open(sock) { for (const c of "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n") { sock.write(c); await Bun.sleep(2); } },
+        data(_x, d) { out += new TextDecoder().decode(d); },
+        close: resolve, error: resolve,
+      } });
+      setTimeout(resolve, 3000);
+    });
+    expect(out).toContain("200");
+  } finally { s.stop(); }
+}, 10000);

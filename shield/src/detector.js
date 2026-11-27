@@ -1,6 +1,6 @@
 import { locate } from "./geo.js";
 import { features } from "./ml.js";
-import { subnetOf, topShare, ewma, periodicSpike, gapCv, inAllowlist, isLoopback } from "./rules.js";
+import { subnetOf, topShare, ewma, periodicSpike, gapCv, compileAllowlist, isLoopback } from "./rules.js";
 
 /**
  * Detection engine. `check()` is called for every request and returns a verdict; `tick()` runs once a
@@ -13,13 +13,16 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   const strikes = new Map(); // ip -> { n, last }: past block count (drives escalating TTL), decays after quiet time
   const slowHits = new Map(); // ip -> timestamps of timed-out (slowloris / slow POST) connections
   // never judge or block: the allowlist (IPs or IPv4 CIDRs) and our own loopback address (blocking it would cut off the proxy itself)
-  const allow = { has: (ip) => protect(ip) || inAllowlist(allowlist, ip) };
+  const listed = compileAllowlist(allowlist);
+  const allow = { has: (ip) => protect(ip) || listed(ip) };
   const baseline = new Map(); // path -> EWMA of requests per window in normal times
   const state = { mode: "normal", incident: null, lastTrigger: 0, surgePaths: [], periodic: null };
   const surgeAnnounced = new Set();
   const calmSeen = new Map(); // ip -> last time sampled as normal
   const surgeLabelled = new Set(); // ips already used as positive examples in the current surge
   let tickN = 0;
+  const recentBlocks = []; // block timestamps within one window (O(1) "several offenders at once" check)
+  let learnBudget = 200;
   // time-of-day baseline: smoothed requests/s for each local hour, persisted so a restart does not forget what "normal at 3am" is
   const hourly = Array.from({ length: 24 }, () => ({ rps: 0, n: 0 }));
   try {
@@ -173,15 +176,19 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     strikes.set(ip, { n, last: t });
     const ttlMs = Math.min(cfg.blockTtlMs * 2 ** (n - 1), cfg.maxBlockTtlMs);
     const { lastInsertRowid } = qInsertBlock.run(ip, rule, detail, t, t + ttlMs, ttlMs, n);
-    blocks.set(ip, { id: Number(lastInsertRowid), ip, rule, detail, createdAt: t, expiresAt: t + ttlMs, ttlMs, strikes: n, vec: w && ml ? features(w.times, w.reqs, cfg) : null });
-    // rule verdicts are the training labels; skip ml's own blocks so the model cannot reinforce itself
-    if (ml && w && rule !== "ml_anomaly" && rule !== "subnet_rate") ml.learn(ip, features(w.times, w.reqs, cfg), 1);
+    const vec = w && ml ? features(w.times, w.reqs, cfg) : null;
+    blocks.set(ip, { id: Number(lastInsertRowid), ip, rule, detail, createdAt: t, expiresAt: t + ttlMs, ttlMs, strikes: n, vec });
+    // rule verdicts are the training labels; skip ml's own blocks so the model cannot reinforce itself.
+    // A mass block (botnet-wide rule) teaches at most learnBudget examples per tick: enough signal, bounded cost.
+    if (vec && rule !== "ml_anomaly" && rule !== "subnet_rate" && learnBudget-- > 0) ml.learn(ip, vec, 1);
     openIncident(rule, firstSeen);
     state.incident.blockedIps.add(ip);
     metrics.emit({ kind: "block", ip, rule, detail, ttlMs, strikes: n, geo: locate(ip) });
     onBlock(ip, ttlMs);
     // several simultaneous offenders means a distributed attack: tighten limits for everyone
-    if ([...blocks.values()].filter((b) => t - b.createdAt < cfg.windowMs).length >= 3) setMode("under_attack");
+    recentBlocks.push(t);
+    while (recentBlocks[0] < t - cfg.windowMs) recentBlocks.shift();
+    if (recentBlocks.length >= 3) setMode("under_attack");
   }
 
   function unblock(ip, reason = "expired") {
@@ -202,6 +209,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   return {
     state,
     baselineSize: () => baseline.size,
+    trackedIps: () => win.size,
     blocks: () => [...blocks.values()],
     isBlocked: (ip) => blocks.has(ip),
     unblock,
@@ -244,7 +252,10 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       if (blocks.has(ip)) return { action: "block", rule: blocks.get(ip).rule };
       const t = now();
       let w = win.get(ip);
-      if (!w) win.set(ip, (w = { times: [], reqs: [], ua }));
+      if (!w) {
+        if (win.size >= cfg.maxTrackedIps) win.delete(win.keys().next().value); // oldest-tracked goes first: memory stays bounded under a spoofed-source spray
+        win.set(ip, (w = { times: [], reqs: [], ua }));
+      }
       w.times.push(t);
       w.reqs.push(path);
       w.ua = ua;
@@ -277,7 +288,8 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       for (const [ip, hits] of slowHits) if (!hits.length || hits.at(-1) < t - 30000) slowHits.delete(ip);
       for (const [ip, at] of calmSeen) if (t - at > 120000) calmSeen.delete(ip);
       for (const [ip, st] of strikes) if (t - st.last > (cfg.strikeDecayMs) && !blocks.has(ip)) strikes.delete(ip);
-      crossClientRules(t);
+      learnBudget = 200;
+      db.transaction(() => crossClientRules(t))(); // one commit for a mass block instead of one fsync-ish write per host
       if (ml) {
         ml.reload();
         // sample calm, unblocked clients as the "normal" class so the model does not only see attackers
