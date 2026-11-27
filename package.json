@@ -1,10 +1,20 @@
 {
   "name": "ddos-shield",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "DDoS protection system for cloud: reverse-proxy shield, detector, dashboard",
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "bun test"
+    "start": "bun shield/src/index.js",
+    "demo": "TRUST_XFF=1 bun shield/src/index.js",
+    "backend:1": "bun backend/server.js 9001",
+    "backend:2": "bun backend/server.js 9002",
+    "test": "bun test",
+    "report": "bun scripts/report.js",
+    "train": "uv run --project ml ml/train.py",
+    "docs": "bun scripts/envtable.js"
+  },
+  "engines": {
+    "bun": ">=1.3"
   }
 }

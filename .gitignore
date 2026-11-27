@@ -7,3 +7,5 @@ __pycache__/
 *.db-*
 *.log
 .DS_Store
+docs/report.html
+reference/
