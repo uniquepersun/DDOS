@@ -133,6 +133,9 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     const ttlMs = Math.min(cfg.blockTtlMs * 2 ** (n - 1), cfg.maxBlockTtlMs);
     const { lastInsertRowid } = qInsertBlock.run(ip, rule, detail, t, t + ttlMs, ttlMs, n);
     blocks.set(ip, { id: Number(lastInsertRowid), ip, rule, detail, createdAt: t, expiresAt: t + ttlMs, ttlMs, strikes: n });
+    // rule verdicts are the training labels; skip ml's own blocks so the model cannot reinforce itself
+    const w = win.get(ip);
+    if (ml && w && rule !== "ml_anomaly") ml.learn(ip, features(w.times, w.reqs, cfg), 1);
     openIncident(rule, firstSeen);
     state.incident.blockedIps.add(ip);
     metrics.emit({ kind: "block", ip, rule, detail, ttlMs, strikes: n, geo: locate(ip) });
@@ -203,7 +206,6 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
 
       if (w.times.length > cfg.ipLimit) {
         block(ip, "ip_rate", `${w.times.length} requests in ${cfg.windowMs / 1000}s (limit ${cfg.ipLimit})`, w.times[0]);
-        ml?.learn(ip, features(w.times, w.reqs, cfg), 1); // rule verdicts are the training labels
         return { action: "block", rule: "ip_rate" };
       }
       let mlScore;

@@ -10,6 +10,7 @@ import { startApi } from "./api.js";
 
 const log = createLogger("shield");
 const db = openDb();
+db.run("UPDATE incidents SET ended_at = ? WHERE ended_at IS NULL", [Date.now()]); // left open by a previous crash or restart
 const metrics = createMetrics();
 const writer = createRequestWriter(db);
 const fw = createFirewall({ enabled: process.env.NFT === "1", log });

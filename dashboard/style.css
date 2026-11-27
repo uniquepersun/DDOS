@@ -18,7 +18,7 @@ main{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:1
 .tile b{display:block;font-size:28px;font-variant-numeric:tabular-nums}.tile span{color:var(--mut);font-size:12px}.tile i{font-style:normal}
 .wide{grid-column:1/-1}.card h2{margin:0 0 10px;font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--mut)}
 canvas{width:100%;display:block}
-#globe{height:340px}
+#globe{height:400px}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:5px 6px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
 th{color:var(--mut);font-weight:500;font-size:12px}
 .plain{list-style:none;margin:0 0 12px;padding:0}.plain li{padding:3px 0}

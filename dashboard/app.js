@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, text, cls) => Object.assign(document.createElement(tag), { textContent: text, className: cls ?? "" }); // textContent only: IPs/paths are attacker-controlled
 const fmt = (n) => Math.round(n).toLocaleString();
 const get = (u) => fetch(u).then((r) => r.json());
-let series = [], info = { server: { lat: 12.97, lng: 77.59, name: "Server" } };
+let openInc = null, series = [], info = { server: { lat: 12.97, lng: 77.59, name: "Server" } };
 
 $("ringText").textContent = "DDOS SHIELD · WATCHING THE WORLD ATTACK · ".repeat(2);
 
@@ -16,6 +16,7 @@ function applyStats(s) {
   $("tBlocks").textContent = fmt(s.activeBlocks);
   $("tLat").textContent = s.latency.avg.toFixed(1);
   $("tP95").textContent = s.latency.p95.toFixed(1);
+  openInc = s.incident;
   const pill = $("modePill");
   pill.textContent = s.mode.replace("_", " ").toUpperCase();
   pill.className = "pill " + s.mode;
@@ -52,14 +53,15 @@ function draw() {
 let globe, arcs = [];
 try {
   globe = Globe()($("globe")).globeImageUrl("vendor/earth-dark.jpg").backgroundColor("rgba(0,0,0,0)")
-    .arcColor(() => ["#c288f7", "#ff6b6b"]).arcDashLength(0.4).arcDashGap(0.2).arcDashAnimateTime(1500).arcStroke(0.5);
+    .arcColor(() => ["#c288f7", "#ff6b6b"]).arcDashLength(0.4).arcDashGap(0.2).arcDashAnimateTime(1500).arcStroke(0.8).pointColor(() => "#c288f7").pointAltitude(0.02).pointRadius(0.6);
   globe.controls().autoRotate = true;
-  globe.width($("globe").clientWidth).height(340);
+  globe.width($("globe").clientWidth).height(400);
 } catch { $("globe").textContent = "Please use a browser with WebGL support."; }
 function arc(g) {
   if (!globe) return;
   arcs = [...arcs.slice(-40), { startLat: g.lat, startLng: g.lng, endLat: info.server.lat, endLng: info.server.lng }];
-  globe.arcsData(arcs);
+  globe.arcsData(arcs).pointsData([...arcs, { startLat: info.server.lat, startLng: info.server.lng }].map((a) => ({ lat: a.startLat, lng: a.startLng })));
+  globe.pointOfView({ lat: g.lat, lng: g.lng, altitude: 2.2 }, 1000);
 }
 
 // --- tables ---
@@ -75,7 +77,7 @@ async function refresh() {
   $("incidents").replaceChildren(...i.map((x) => {
     const tr = el("tr");
     const s = (ms) => (ms == null ? "…" : (ms / 1000).toFixed(1) + "s");
-    tr.append(el("td", x.id), el("td", x.type), el("td", fmt(x.peak_rps ?? 0)), el("td", s(x.ttd_ms)), el("td", s(x.recovery_ms)));
+    tr.append(el("td", x.id), el("td", x.type), el("td", fmt(x.ended_at == null && openInc?.id === x.id ? openInc.peakRps : x.peak_rps ?? 0)), el("td", s(x.ttd_ms)), el("td", s(x.recovery_ms)));
     return tr;
   }));
 }
