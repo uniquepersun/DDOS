@@ -55,3 +55,13 @@ export function periodicSpike(series, { minLag = 4, maxLag = 60, minCorr = 0.6, 
   }
   return best;
 }
+
+/** Coefficient of variation of the gaps between request times: ~0 for a metronomic script, ~0.5+ for a human. */
+export function gapCv(times) {
+  if (times.length < 3) return Infinity;
+  const gaps = [];
+  for (let i = 1; i < times.length; i++) gaps.push(times[i] - times[i - 1]);
+  const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+  if (mean <= 0) return 0;
+  return Math.sqrt(gaps.reduce((a, g) => a + (g - mean) ** 2, 0) / gaps.length) / mean;
+}

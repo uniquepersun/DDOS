@@ -25,6 +25,7 @@ ml/ (Python via uv) reads features from SQLite, trains, writes model.json, shiel
 2. Shared behavioural profile: user-agent + path-concentration fingerprint
 3. Single endpoint surge: per-path rate vs EWMA baseline
 4. Odd or periodic patterns: autocorrelation of the request-rate series
+   (plus: machine-regular timing across many hosts, `regular_botnet`)
 5. Extra: slowloris / slow POST, connection floods, ML anomaly score
 
 ## Response ladder

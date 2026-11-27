@@ -227,3 +227,26 @@ test("heavy hitters of an endpoint surge are learned as attackers even if no rul
   d.tick();
   expect(learned.filter((l) => l.source === "surge").length).toBe(8); // labelled once per surge, not every tick
 });
+
+test("a crowd of metronomic clients on one page is blocked even at modest per-host volume", () => {
+  const { d, clock } = setup();
+  const c = { ...cfg, ipLimit: 1000, softLimit: 1000, subnetLimit: 100000, fpMinReqs: 100000, surgeMin: 100000 };
+  const det = createDetector({ cfg: c, metrics: createMetrics({ now: () => clock.t }), db: openDb(":memory:"), now: () => clock.t });
+  for (let r = 0; r < 10; r++) { for (let u = 0; u < 10; u++) det.check({ ip: `97.${u}.0.1`, path: "/hot", ua: "ua" + u }); clock.t += 400; }
+  det.tick();
+  expect(det.blocks().length).toBe(10);
+  expect(det.blocks()[0].rule).toBe("regular_botnet");
+});
+
+test("humans browsing varied pages, and a small group of steady API clients, are not caught by the regularity rule", () => {
+  const { clock } = setup();
+  const c = { ...cfg, ipLimit: 1000, softLimit: 1000, subnetLimit: 100000, fpMinReqs: 100000, surgeMin: 100000 };
+  const det = createDetector({ cfg: c, metrics: createMetrics({ now: () => clock.t }), db: openDb(":memory:"), now: () => clock.t });
+  for (let r = 0; r < 10; r++) {
+    for (let u = 0; u < 10; u++) det.check({ ip: `98.${u}.0.1`, path: "/p" + ((u + r) % 7), ua: "h" }); // varied pages, steady timing
+    for (let u = 0; u < 5; u++) det.check({ ip: `99.${u}.0.1`, path: "/api/products", ua: "client" }); // only 5 steady clients
+    clock.t += 400;
+  }
+  det.tick();
+  expect(det.blocks().length).toBe(0);
+});

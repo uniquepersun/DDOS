@@ -17,7 +17,7 @@ NFT=1 sudo bun shield/src/index.js                           # optional kernel-l
 ## Tuning and troubleshooting
 | Symptom | Knob |
 |---|---|
-| Real users get blocked | raise `IP_LIMIT`, `ML_THRESHOLD` (0.8 -> 0.9), or `ALLOWLIST` their address |
+| Real users get blocked (or a monitoring fleet trips `regular_botnet`) | raise `REGULAR_MIN_IPS`, lower nothing else; or raise `IP_LIMIT`, `ML_THRESHOLD` (0.8 -> 0.9), or `ALLOWLIST` their address |
 | Many users share one address (NAT, load balancer) | raise `MAX_CONNS_PER_IP`, allowlist the address |
 | Attack not caught | lower `IP_LIMIT` / `FP_MIN_REQS` / `SURGE_MIN`; retrain with `uv run --project ml ml/train.py` |
 | Dashboard buttons answer 403 | they only work from private networks; set `DASHBOARD_TOKEN` to use them remotely (the page asks once) |

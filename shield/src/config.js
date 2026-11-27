@@ -24,6 +24,8 @@ export const config = {
     fpMinReqs: num("FP_MIN_REQS", 150),
     surgeMin: num("SURGE_MIN", 120), // requests per window to one path before it can count as a surge
     surgeFactor: num("SURGE_FACTOR", 6), // ...and this many times its learned baseline
+    regularMinIps: num("REGULAR_MIN_IPS", 8), // hosts that must act metronomically on one page at once
+    regularMaxCv: num("REGULAR_MAX_CV", 0.3), // gap variation below this = scripted
     maxConnsPerIp: num("MAX_CONNS_PER_IP", 40),
     blockTtlMs: num("BLOCK_TTL_MS", 60000),
     maxBlockTtlMs: num("MAX_BLOCK_TTL_MS", 600000),

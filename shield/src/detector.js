@@ -1,6 +1,6 @@
 import { locate } from "./geo.js";
 import { features } from "./ml.js";
-import { subnetOf, topShare, ewma, periodicSpike } from "./rules.js";
+import { subnetOf, topShare, ewma, periodicSpike, gapCv } from "./rules.js";
 
 /**
  * Detection engine. `check()` is called for every request and returns a verdict; `tick()` runs once a
@@ -104,6 +104,21 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       if (p.ips.length >= cfg.fpMinIps && p.total >= cfg.fpMinReqs && topShare(p.paths) >= 0.9) {
         for (const ip of p.ips) block(ip, "botnet_profile", `${p.ips.length} hosts share UA "${(ua || "(none)").slice(0, 40)}" and target one endpoint`, win.get(ip).times[0]);
       }
+    }
+
+    // 4) a crowd of machine-regular clients: many hosts, each hitting one page at near-constant intervals.
+    //    Catches floods that stay at normal volume and change user-agent per host.
+    const regular = new Map(); // path -> ips
+    for (const [ip, w] of win) {
+      if (blocks.has(ip) || allow.has(ip) || w.times.length < (cfg.regularMinReqs ?? 8)) continue;
+      const pc = pathCounts(w);
+      if (topShare(pc) < 0.9 || gapCv(w.times) > (cfg.regularMaxCv ?? 0.3)) continue;
+      const top = [...pc.entries()].sort((a, b) => b[1] - a[1])[0][0];
+      regular.set(top, [...(regular.get(top) ?? []), ip]);
+    }
+    for (const [path, ips] of regular) {
+      if (ips.length >= (cfg.regularMinIps ?? 8))
+        for (const ip of ips) block(ip, "regular_botnet", `${ips.length} hosts hit ${path} at machine-regular intervals`, win.get(ip).times[0]);
     }
   }
 

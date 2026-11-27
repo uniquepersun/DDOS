@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { subnetOf, topShare, entropy, ewma, periodicSpike } from "../shield/src/rules.js";
+import { subnetOf, topShare, entropy, ewma, periodicSpike, gapCv } from "../shield/src/rules.js";
 
 test("subnetOf groups IPv4 by /24", () => {
   expect(subnetOf("203.0.113.7")).toBe("203.0.113.0/24");
@@ -29,4 +29,10 @@ test("periodicSpike ignores steady and random traffic", () => {
   let seed = 3;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   expect(periodicSpike(Array.from({ length: 120 }, () => 20 + rnd() * 10))).toBeNull();
+});
+
+test("gapCv separates scripted from human timing", () => {
+  expect(gapCv([0, 400, 800, 1200, 1600])).toBeLessThan(0.01);
+  expect(gapCv([0, 150, 1400, 1700, 3600, 3700])).toBeGreaterThan(0.6);
+  expect(gapCv([0, 5])).toBe(Infinity);
 });
