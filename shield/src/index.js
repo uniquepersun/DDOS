@@ -13,7 +13,7 @@ const db = openDb();
 db.run("UPDATE incidents SET ended_at = ? WHERE ended_at IS NULL", [Date.now()]); // left open by a previous crash or restart
 const metrics = createMetrics();
 const writer = createRequestWriter(db);
-const fw = createFirewall({ enabled: process.env.NFT === "1", log });
+const fw = createFirewall({ enabled: config.nft, log });
 const ml = createMl({ db, file: config.modelPath });
 const detector = createDetector({
   ml, cfg: config.detector, metrics, db, allowlist: config.allowlist,
