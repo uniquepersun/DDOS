@@ -16,8 +16,8 @@ test("API survives hostile query strings and bodies", async () => {
     expect((await big.json()).length).toBeLessThanOrEqual(180);
     for (const q of ["abc", "-1", "", "1e9"]) expect((await get("/api/requests?limit=" + q)).status).toBe(200);
     expect((await get("/api/series?n=abc")).status).toBe(200);
-    expect((await get("/api/unblock", { method: "POST", body: "notjson" })).status).toBe(400);
-    expect((await get("/api/unblock", { method: "POST", body: '{"ip":5}' })).status).toBe(400);
+    expect((await get("/api/unblock", { method: "POST", body: "notjson", headers: { "x-token": "" } })).status).toBe(400);
+    expect((await get("/api/unblock", { method: "POST", body: '{"ip":5}', headers: { "x-token": "" } })).status).toBe(400);
     expect((await get("/api/nope")).status).toBe(404);
     expect((await get("/api/stats")).status).toBe(200);
   } finally { api.stop(); }
@@ -38,4 +38,31 @@ test("control endpoints: private-address check and token mode", async () => {
     expect((await post({ "x-token": "nope" })).status).toBe(403);
     expect((await post({ "x-token": "s3cret" })).status).toBe(200);
   } finally { api.stop(); }
+});
+
+test("control endpoints need the custom header even from a private address; a wrong-length token does not crash", async () => {
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const open = startApi({ cfg: { ...config, dashboardPort: 18202 }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  const tok = startApi({ cfg: { ...config, dashboardPort: 18203, dashboardToken: "abcdef" }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  try {
+    expect((await fetch("http://127.0.0.1:18202/api/reset", { method: "POST" })).status).toBe(403); // simple cross-site POST shape
+    expect((await fetch("http://127.0.0.1:18202/api/reset", { method: "POST", headers: { "x-token": "" } })).status).toBe(200);
+    expect((await fetch("http://127.0.0.1:18203/api/reset", { method: "POST", headers: { "x-token": "x" } })).status).toBe(403);
+  } finally { open.stop(); tok.stop(); }
+});
+
+test("dashboard streams are capped", async () => {
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const api = startApi({ cfg: { ...config, dashboardPort: 18204 }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  const ctl = [];
+  try {
+    const codes = [];
+    for (let i = 0; i < 22; i++) { const c = new AbortController(); ctl.push(c); codes.push((await fetch("http://127.0.0.1:18204/api/stream", { signal: c.signal })).status); }
+    expect(codes.filter((c) => c === 200).length).toBe(20);
+    expect(codes.filter((c) => c === 503).length).toBe(2);
+  } finally { ctl.forEach((c) => c.abort()); api.stop(); }
 });

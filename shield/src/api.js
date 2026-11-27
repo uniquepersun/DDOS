@@ -1,4 +1,5 @@
 import { join, normalize, sep } from "node:path";
+import { timingSafeEqual } from "node:crypto";
 
 const STATIC_DIR = join(import.meta.dir, "../../dashboard");
 /** Loopback or RFC1918/link-local: the only places the control endpoints answer when no token is configured. */
@@ -23,7 +24,16 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
     totalLogged: db.query("SELECT COUNT(*) AS n FROM requests"),
   };
 
+  // COUNT(*) over millions of request rows is a full scan: refresh these at most every 5 s however many clients ask
+  let counts = { at: 0, attacks: 0, flagged: 0, logged: 0 };
+  function cachedCounts() {
+    if (Date.now() - counts.at > 5000) counts = { at: Date.now(), attacks: q.attackCount.get().n, flagged: q.flaggedCount.get().n, logged: q.totalLogged.get().n };
+    return counts;
+  }
+  let sseClients = 0;
+
   function snapshot() {
+    const c = cachedCounts();
     const inc = detector.state.incident;
     return {
       now: Date.now(),
@@ -35,9 +45,9 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
       incident: inc ? { id: inc.id, types: [...inc.types], startedAt: inc.startedAt, blockedIps: inc.blockedIps.size, peakRps: inc.peakRps } : null,
       surgePaths: detector.state.surgePaths,
       activeBlocks: detector.blocks().length,
-      uniqueAttacks: q.attackCount.get().n,
-      flaggedIps: q.flaggedCount.get().n,
-      totalLogged: q.totalLogged.get().n,
+      uniqueAttacks: c.attacks,
+      flaggedIps: c.flagged,
+      totalLogged: c.logged,
       upstreams: proxy.upstreams.map((u) => ({ addr: u.addr, healthy: u.healthy })),
       ml: getMl(),
     };
@@ -52,11 +62,13 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
   }
 
   function stream(req) {
-    let unsub, timer, flush;
+    if (sseClients >= 20) return new Response("too many dashboard streams\n", { status: 503 });
+    sseClients++;
+    let unsub, timer, flush, closed = false;
     const body = new ReadableStream({
       start(controller) {
         const enc = new TextEncoder();
-        const send = (event, data) => controller.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        const send = (event, data) => controller.desiredSize > 0 && controller.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
         send("snapshot", { ...snapshot(), series: metrics.seriesLast(120), recent: metrics.recent(80) });
         let batch = [];
         unsub = metrics.subscribe((e) => {
@@ -72,6 +84,7 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
         req.signal.addEventListener("abort", () => this.cancel());
       },
       cancel() {
+        if (!closed) { closed = true; sseClients--; }
         unsub?.();
         clearInterval(timer);
         clearInterval(flush);
@@ -98,7 +111,9 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
       }
       if (req.method === "POST" && p.startsWith("/api/")) {
         // control endpoints: token when DASHBOARD_TOKEN is set, otherwise private/loopback addresses only
-        const ok = cfg.dashboardToken ? req.headers.get("x-token") === cfg.dashboardToken : isPrivateIp(srv.requestIP(req)?.address);
+        // a custom header makes a cross-site form/no-cors POST impossible (it would need a CORS preflight we never grant)
+        const given = req.headers.get("x-token");
+        const ok = given !== null && (cfg.dashboardToken ? (given.length === cfg.dashboardToken.length && timingSafeEqual(Buffer.from(given), Buffer.from(cfg.dashboardToken))) : isPrivateIp(srv.requestIP(req)?.address));
         if (!ok) return json({ error: "forbidden" }, { status: 403 });
       }
       if (p === "/api/unblock" && req.method === "POST") {

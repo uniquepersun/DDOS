@@ -33,7 +33,7 @@ export function createRequestWriter(db, flushMs = 500, maxBuffer = 20000) {
     if (!buf.length) return;
     const rows = buf;
     buf = [];
-    flushTx(rows);
+    try { flushTx(rows); } catch (e) { console.error("request log flush failed", String(e)); } // a full disk must not crash the shield
   };
   const timer = setInterval(flush, flushMs);
   return {

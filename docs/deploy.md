@@ -12,7 +12,8 @@ sudo systemctl enable --now backend@9001 backend@9002 shield
 ```
 
 - Site: `http://<pi>/` (shield), dashboard: `http://<pi>:8000/`. Keep :8000 on the LAN only.
-- `TRUST_XFF=0` is essential in production: otherwise anyone can spoof their source address.
+- `TRUST_XFF` now defaults to 0 (X-Forwarded-For is client-controlled). Behind your own reverse proxy set `TRUST_XFF=1` and list it in `TRUSTED_PROXIES`.
+- Set `DASHBOARD_TOKEN` in `/etc/shield.env`; unblock/reset then need it (the page asks once). Loopback addresses are never blocked.
 - Kernel blocking (`NFT=1`) needs `nft` and the service's CAP_NET_ADMIN; set it to 0 to stay app-level only.
 - Logs: `journalctl -u shield -f`. Offline model retrain: `uv run --project ml ml/train.py` (shield hot-reloads `data/model.json`).
 - Upgrade: `git pull && sudo systemctl restart shield`. Systemd restarts the shield if it crashes; open incidents are closed on start.

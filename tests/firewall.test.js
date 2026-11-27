@@ -12,8 +12,15 @@ test("firewall adds timed set elements and rejects non-IPv4 input", () => {
   const calls = [];
   const fw = createFirewall({ enabled: true, platform: "linux", run: (a) => calls.push(a.join(" ")) });
   fw.block("1.2.3.4", 4500);
+  fw.block("5.6.7.8", 1000);
   fw.block("1.2.3.4; flush ruleset", 4500);
+  fw.flush();
+  expect(calls.at(-1)).toBe("add element inet shield blocked { 1.2.3.4 timeout 5s, 5.6.7.8 timeout 1s }");
   fw.unblock("1.2.3.4");
-  expect(calls.slice(-2)).toEqual(["add element inet shield blocked { 1.2.3.4 timeout 5s }", "delete element inet shield blocked { 1.2.3.4 }"]);
-  expect(calls.some((c) => c.includes("flush"))).toBe(false);
+  fw.flush();
+  expect(calls.at(-1)).toBe("delete element inet shield blocked { 1.2.3.4 }");
+  const n = calls.length;
+  fw.flush();
+  expect(calls.length).toBe(n); // nothing queued, nothing spawned
+  expect(calls.some((c) => c.includes("flush ruleset"))).toBe(false);
 });
