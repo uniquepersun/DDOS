@@ -133,3 +133,25 @@ test("backend failure: requests fail over, 502 when all are down, and service re
     expect(await hit(101)).toContain("200");
   } finally { proxy.stop(); a.stop(true); b.stop(true); b2?.stop(true); }
 }, 20000);
+
+test("slow POST: a body that stops arriving is dropped by the body timeout", async () => {
+  const backend = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : new Response("hello")) });
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const cfg = { ...config, proxyPort: 18111, bodyTimeoutMs: 150, upstreams: [`127.0.0.1:${backend.port}`] };
+  const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
+  try {
+    await raw(18111, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\nabc");
+    expect(metrics.counters.slow).toBe(1);
+  } finally { proxy.stop(); backend.stop(true); }
+}, 10000);
+
+test("HEAD responses carry the backend's content-length and no body", async () => {
+  const s = stack(18112, () => new Response("0123456789"));
+  try {
+    const out = await raw(18112, "HEAD /h HTTP/1.1\r\nHost: x\r\n\r\n");
+    expect(out.toLowerCase()).toContain("content-length: 10");
+    expect(out.endsWith("\r\n\r\n")).toBe(true);
+  } finally { s.stop(); }
+});

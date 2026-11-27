@@ -57,7 +57,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
   }
 
   function send(socket, status, headers, body) {
-    const h = { ...headers, "content-length": String(body.length), connection: "close", "x-shield": "1" };
+    const h = { ...headers, "content-length": headers["content-length"] ?? String(body.length), connection: "close", "x-shield": "1" };
     let head = `HTTP/1.1 ${status} ${REASONS[status] ?? "OK"}\r\n`;
     for (const [k, v] of Object.entries(h)) for (const x of [v].flat()) head += `${k}: ${String(x).replace(/[\r\n]/g, " ")}\r\n`;
     socket.write(enc.encode(head + "\r\n"));
@@ -132,6 +132,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     }
     const outHeaders = {};
     for (const k of ["content-type", "x-served-by", "location", "cache-control"]) if (res.headers.get(k)) outHeaders[k] = res.headers.get(k);
+    if (method === "HEAD" && res.headers.get("content-length")) outHeaders["content-length"] = res.headers.get("content-length");
     const cookies = res.headers.getSetCookie();
     if (cookies.length) outHeaders["set-cookie"] = cookies;
     const shareable = !cookies.length && !/private|no-store/i.test(outHeaders["cache-control"] ?? "") && !personal;
