@@ -1,6 +1,6 @@
 import { config } from "./config.js";
 
-const REASONS = { 200: "OK", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable" };
+const REASONS = { 200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable" };
 const enc = new TextEncoder();
 const dec = new TextDecoder("latin1");
 const MAX_HEAD = 16 * 1024;
@@ -36,6 +36,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     return null;
   }
 
+  /** Forwards to a healthy upstream, failing over once. Only network errors demote an upstream. */
   async function forward(method, target, headers, body) {
     let tried = null;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -58,7 +59,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
   function send(socket, status, headers, body) {
     const h = { ...headers, "content-length": String(body.length), connection: "close", "x-shield": "1" };
     let head = `HTTP/1.1 ${status} ${REASONS[status] ?? "OK"}\r\n`;
-    for (const [k, v] of Object.entries(h)) head += `${k}: ${v}\r\n`;
+    for (const [k, v] of Object.entries(h)) for (const x of [v].flat()) head += `${k}: ${String(x).replace(/[\r\n]/g, " ")}\r\n`;
     socket.write(enc.encode(head + "\r\n"));
     if (body.length) socket.write(body);
     socket.end();
@@ -102,8 +103,14 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
       return done(429);
     }
 
+    if (!target.startsWith("/")) { // "GET foo" / absolute-form: never build an upstream URL from it
+      sendText(socket, 400, "bad request target\n");
+      return done(400);
+    }
+    // requests carrying credentials are per-user: never answer them from, or store them in, the shared cache
+    const personal = !!(headers.cookie || headers.authorization);
     const key = target;
-    const hit = method === "GET" ? cache.get(key) : null;
+    const hit = method === "GET" && !personal ? cache.get(key) : null;
     const fresh = hit && Date.now() - hit.at < (detector.state.mode === "under_attack" ? STALE_MS : CACHE_TTL_MS);
     if (fresh) {
       send(socket, hit.status, { ...hit.headers, "x-cache": "HIT" }, hit.body);
@@ -124,8 +131,11 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
       return done(502);
     }
     const outHeaders = {};
-    for (const k of ["content-type", "x-served-by"]) if (res.headers.get(k)) outHeaders[k] = res.headers.get(k);
-    if (method === "GET" && res.status === 200 && res.body.length < 256 * 1024) {
+    for (const k of ["content-type", "x-served-by", "location", "cache-control"]) if (res.headers.get(k)) outHeaders[k] = res.headers.get(k);
+    const cookies = res.headers.getSetCookie();
+    if (cookies.length) outHeaders["set-cookie"] = cookies;
+    const shareable = !cookies.length && !/private|no-store/i.test(outHeaders["cache-control"] ?? "") && !personal;
+    if (method === "GET" && res.status === 200 && shareable && res.body.length < 256 * 1024) {
       cache.set(key, { at: Date.now(), status: res.status, headers: outHeaders, body: res.body });
       if (cache.size > 500) cache.delete(cache.keys().next().value);
     }
@@ -155,6 +165,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
         }
         const n = (conns.get(ip) ?? 0) + 1;
         conns.set(ip, n);
+        socket.data = { ip, counted: true, handled: true, timer: null }; // so close() always releases this slot
         if (n > cfg.detector.maxConnsPerIp && !detector.allowed(ip)) {
           detector.connFlood(ip, n);
           metrics.recordBlockedConn();

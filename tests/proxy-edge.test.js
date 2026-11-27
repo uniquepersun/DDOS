@@ -1,0 +1,81 @@
+import { expect, test } from "bun:test";
+import { openDb, createRequestWriter } from "../shield/src/db.js";
+import { createMetrics } from "../shield/src/metrics.js";
+import { createDetector } from "../shield/src/detector.js";
+import { startProxy } from "../shield/src/proxy.js";
+import { config } from "../shield/src/config.js";
+
+// raw HTTP over TCP so we can send things fetch() refuses to (bad targets, odd headers)
+async function raw(port, text) {
+  let out = "";
+  await new Promise((resolve) => {
+    Bun.connect({ hostname: "127.0.0.1", port, socket: {
+      open(s) { s.write(text); },
+      data(_s, d) { out += new TextDecoder().decode(d); },
+      close: resolve, error: resolve,
+    } });
+    setTimeout(resolve, 1500);
+  });
+  return out;
+}
+
+function stack(port, backendFetch, detectorCfg = {}) {
+  const backend = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : backendFetch(r)) });
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: { ...config.detector, ...detectorCfg }, metrics, db });
+  const cfg = { ...config, proxyPort: port, upstreams: [`127.0.0.1:${backend.port}`], detector: { ...config.detector, ...detectorCfg } };
+  const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
+  return { proxy, backend, detector, stop() { proxy.stop(); backend.stop(true); } };
+}
+
+test("a malformed request target must not take the healthy backend out of rotation", async () => {
+  const s = stack(18101, () => new Response("hello"));
+  try {
+    await raw(18101, "GET nonsense HTTP/1.1\r\nHost: x\r\n\r\n");
+    await raw(18101, "GET http://evil.example/ HTTP/1.1\r\nHost: x\r\n\r\n");
+    expect(s.proxy.upstreams[0].healthy).toBe(true);
+    expect(await raw(18101, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
+  } finally { s.stop(); }
+});
+
+test("redirects keep their Location header", async () => {
+  const s = stack(18102, () => new Response(null, { status: 302, headers: { location: "/elsewhere" } }));
+  try {
+    expect((await raw(18102, "GET /r HTTP/1.1\r\nHost: x\r\n\r\n")).toLowerCase()).toContain("location: /elsewhere");
+  } finally { s.stop(); }
+});
+
+test("responses to authenticated or cookie-setting requests are never shared via the cache", async () => {
+  let n = 0;
+  const s = stack(18103, () => new Response("user-" + ++n, { headers: { "set-cookie": "sid=" + n } }));
+  try {
+    await raw(18103, "GET /me HTTP/1.1\r\nHost: x\r\nCookie: sid=alice\r\n\r\n");
+    const second = await raw(18103, "GET /me HTTP/1.1\r\nHost: x\r\nCookie: sid=bob\r\n\r\n");
+    expect(second).toContain("user-2");
+  } finally { s.stop(); }
+});
+
+test("connection-flood bookkeeping does not leak: an IP can connect again after its sockets close", async () => {
+  const s = stack(18104, () => new Response("hello"), { maxConnsPerIp: 3 });
+  try {
+    const socks = [];
+    for (let i = 0; i < 8; i++) socks.push(await Bun.connect({ hostname: "127.0.0.1", port: 18104, socket: { data() {}, close() {}, error() {}, open() {} } }).catch(() => null)); // later ones are refused once blocked
+    await Bun.sleep(200);
+    socks.forEach((x) => x?.end());
+    await Bun.sleep(300);
+    s.detector.unblock("127.0.0.1", "test");
+    expect(await raw(18104, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
+  } finally { s.stop(); }
+});
+
+test("chunked request bodies and garbage do not hang or crash the proxy", async () => {
+  const s = stack(18105, () => new Response("hello"));
+  try {
+    const t = Date.now();
+    await raw(18105, "POST /x HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+    expect(Date.now() - t).toBeLessThan(1400);
+    await raw(18105, "\x00\x01\x02garbage\r\n\r\n");
+    expect(await raw(18105, "GET /ok HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200");
+  } finally { s.stop(); }
+});
