@@ -7,7 +7,7 @@ Attacker / clients ─► :8080 SHIELD (reverse proxy, Bun)
                         ├─ response cache + under-attack mode
                         └─► backends :9001 / :9002 (round-robin, health-checked)
 SHIELD ─► SQLite (requests, blocks, incidents, features, model_versions, settings)
-Dashboard + API + SSE + /attack guide on :8000 (separate port, stays reachable during an attack)
+Dashboard + API + SSE on :8000 (separate port, stays reachable during an attack)
 ml/ (Python via uv) reads features from SQLite, trains, writes model.json, shield hot-reloads it
 ```
 
