@@ -10,7 +10,7 @@
 | Real client address | `Fly-Client-IP` header (set `CLIENT_IP_HEADER`) | Caddy's `X-Forwarded-For` | n/a |
 | TLS for customer domains | `fly certs add <domain>` per domain (Let's Encrypt) | automatic, on demand, gated by the shield's `/api/allow` | n/a |
 | Public addresses | shared IPv4 + IPv6 free, dedicated IPv4 $2/month | one static IPv4 | n/a |
-| Kernel-level blocking (nftables) | no (no `CAP_NET_ADMIN` on Machines) | yes (`NFT=1`) | no |
+| Kernel-level blocking (nftables) | not set up or tested here (software blocking only) | yes (`NFT=1`) | no |
 | Effort | `fly deploy` | `docker compose up -d` | impossible for this design |
 
 Why not Vercel: the shield is a stateful proxy (per-client windows, learned baselines, a SQLite file, a dashboard stream). Vercel's functions have a read-only filesystem and no persistent process, and Vercel's own documentation advises against putting a reverse proxy in front of a Vercel project. Vercel is a fine place for a *protected site*, not for the protector.
