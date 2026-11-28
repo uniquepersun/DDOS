@@ -23,10 +23,10 @@ export function openDb(path = config.dbPath) {
 /** Buffers request rows and writes them in one transaction every `flushMs` so floods don't stall the proxy. */
 export function createRequestWriter(db, flushMs = 500, maxBuffer = 20000) {
   const insert = db.query(
-    "INSERT INTO requests (ts, ip, method, path, ua, status, latency_ms, verdict, rule, ml_score) VALUES (?,?,?,?,?,?,?,?,?,?)",
+    "INSERT INTO requests (ts, ip, method, path, ua, status, latency_ms, verdict, rule, ml_score, host) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
   );
   const flushTx = db.transaction((rows) => {
-    for (const r of rows) insert.run(r.ts, r.ip, r.method, r.path, r.ua, r.status, r.latency, r.verdict, r.rule ?? null, r.mlScore ?? null);
+    for (const r of rows) insert.run(r.ts, r.ip, r.method, r.path, r.ua, r.status, r.latency, r.verdict, r.rule ?? null, r.mlScore ?? null, r.host ?? null);
   });
   let buf = [];
   const flush = () => {

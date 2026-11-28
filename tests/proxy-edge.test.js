@@ -106,7 +106,7 @@ test("a body larger than the limit is rejected with 413, not silently truncated"
   let got = -1;
   const s = stack(0, async (r) => { got = (await r.text()).length; return new Response("ok"); });
   try {
-    const out = await raw(s.port, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100000\r\n\r\n" + "a".repeat(100000));
+    const out = await raw(s.port, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 2000000\r\n\r\n" + "a".repeat(2000000));
     expect(out).toContain("413");
     expect(got).toBe(-1); // never reached the backend
   } finally { s.stop(); }

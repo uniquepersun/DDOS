@@ -4,8 +4,8 @@ import { openDb, createRequestWriter } from "../shield/src/db.js";
 test("migrations create all tables and are idempotent", () => {
   const db = openDb(":memory:");
   const tables = db.query("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
-  for (const t of ["requests", "blocks", "incidents", "settings", "features", "model_versions"]) expect(tables).toContain(t);
-  expect(db.query("SELECT COUNT(*) AS n FROM schema_migrations").get().n).toBe(2);
+  for (const t of ["requests", "blocks", "incidents", "settings", "features", "model_versions", "sites"]) expect(tables).toContain(t);
+  expect(db.query("SELECT COUNT(*) AS n FROM schema_migrations").get().n).toBe(3);
 });
 
 test("request writer batches rows into the db", () => {

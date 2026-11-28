@@ -1,19 +1,16 @@
 import { join, normalize, sep } from "node:path";
 import { timingSafeEqual } from "node:crypto";
+import { isPrivateIp } from "./rules.js";
 
 const STATIC_DIR = join(import.meta.dir, "../../dashboard");
-/** Loopback or RFC1918/link-local: the only places the control endpoints answer when no token is configured. */
-export function isPrivateIp(ip = "") {
-  const a = ip.replace(/^::ffff:/, "");
-  return a === "::1" || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a) || /^f[cd][0-9a-f]{2}:|^fe80:/i.test(a);
-}
+export { isPrivateIp }; // moved to rules.js (the proxy needs it too); re-exported for existing importers
 
 /** Query-string number, clamped: unbounded values let one request exhaust memory or dump a whole table. */
 const clampInt = (v, def, min, max) => Math.min(max, Math.max(min, Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.trunc(Number(v)) : def));
 const json = (data, init) => Response.json(data, { headers: { "cache-control": "no-store" }, ...init });
 
 /** Dashboard server: JSON API, Server-Sent-Events stream and static files, on its own port. */
-export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null, log }) {
+export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.sites, getMl = () => null, log }) {
   const startedAt = Date.now();
   const q = {
     incidents: db.query("SELECT * FROM incidents ORDER BY id DESC LIMIT 20"),
@@ -49,6 +46,7 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
       flaggedIps: c.flagged,
       totalLogged: c.logged,
       upstreams: proxy.upstreams.map((u) => ({ addr: u.addr, healthy: u.healthy })),
+      sites: sites?.list().length ?? 0,
       ml: getMl(),
     };
   }
@@ -109,13 +107,28 @@ export function startApi({ cfg, db, metrics, detector, proxy, getMl = () => null
         const host = req.headers.get("host")?.split(":")[0] ?? "localhost";
         return json({ host, proxyPort: cfg.proxyPort, dashboardPort: cfg.dashboardPort, server: cfg.serverLocation, trustXff: cfg.trustXff, limits: cfg.detector });
       }
-      if (req.method === "POST" && p.startsWith("/api/")) {
-        // control endpoints: token when DASHBOARD_TOKEN is set, otherwise private/loopback addresses only
-        // a custom header makes a cross-site form/no-cors POST impossible (it would need a CORS preflight we never grant)
+      const controlOk = () => {
         const given = req.headers.get("x-token");
-        const ok = given !== null && (cfg.dashboardToken ? (given.length === cfg.dashboardToken.length && timingSafeEqual(Buffer.from(given), Buffer.from(cfg.dashboardToken))) : isPrivateIp(srv.requestIP(req)?.address));
+        return given !== null && (cfg.dashboardToken ? (given.length === cfg.dashboardToken.length && timingSafeEqual(Buffer.from(given), Buffer.from(cfg.dashboardToken))) : isPrivateIp(srv.requestIP(req)?.address));
+      };
+      if (req.method !== "GET" && req.method !== "HEAD" && p.startsWith("/api/")) {
+        // control endpoints: token when DASHBOARD_TOKEN is set, otherwise private/loopback addresses only
+        // a custom header makes a cross-site form/no-cors request impossible (it would need a CORS preflight we never grant)
+        const ok = controlOk();
         if (!ok) return json({ error: "forbidden" }, { status: 403 });
       }
+      // Caddy on-demand TLS asks here before it requests a certificate, so only registered domains can trigger issuance
+      if (p === "/api/allow") return new Response(null, { status: sites?.has(url.searchParams.get("domain") ?? "") ? 200 : 404 });
+      if (p === "/api/sites" && req.method === "GET") {
+        // origins are the secret a protection service keeps: show them only to a caller who passes the control check
+        const full = controlOk();
+        return json(sites.list().map((s) => ({ host: s.host, origins: full ? s.origins : s.origins.length, healthy: s.origins.filter((o) => o.healthy).length })));
+      }
+      if (p === "/api/sites" && req.method === "POST") {
+        const body = await req.json().catch(() => null);
+        try { return json(await sites.add(body?.host, body?.origins)); } catch (e) { return json({ error: String(e.message) }, { status: 400 }); }
+      }
+      if (p === "/api/sites" && req.method === "DELETE") return json({ ok: sites.remove(url.searchParams.get("host") ?? "") });
       if (p === "/api/unblock" && req.method === "POST") {
         const body = await req.json().catch(() => null);
         if (typeof body?.ip !== "string") return json({ error: "expected {\"ip\": string}" }, { status: 400 });

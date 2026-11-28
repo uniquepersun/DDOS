@@ -35,4 +35,13 @@ CREATE TABLE model_versions (
 );
 `,
   },
+  {
+    version: 3,
+    sql: `
+CREATE TABLE sites (
+  host TEXT PRIMARY KEY, origins TEXT NOT NULL, created_at INTEGER NOT NULL
+);
+ALTER TABLE requests ADD COLUMN host TEXT;
+`,
+  },
 ];

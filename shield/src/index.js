@@ -5,6 +5,7 @@ import { createMetrics } from "./metrics.js";
 import { createDetector } from "./detector.js";
 import { createMl } from "./ml.js";
 import { createFirewall } from "./firewall.js";
+import { createSites } from "./sites.js";
 import { startProxy } from "./proxy.js";
 import { startApi } from "./api.js";
 
@@ -32,8 +33,9 @@ const purge = () => {
 purge();
 setInterval(purge, 600000);
 setInterval(() => fw.flush(), 1000);
-const proxy = startProxy({ detector, metrics, writer, log });
-const api = startApi({ cfg: config, db, metrics, detector, proxy, log, getMl: ml.info });
+const sites = createSites({ db, cfg: config, log });
+const proxy = startProxy({ detector, metrics, writer, log, sites });
+const api = startApi({ cfg: config, db, metrics, detector, proxy, sites, log, getMl: ml.info });
 
 const shutdown = () => { ml.save(); writer.close(); proxy.stop(); api.stop(); process.exit(0); };
 process.on("SIGINT", shutdown);

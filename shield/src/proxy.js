@@ -1,5 +1,7 @@
 import { isIP } from "node:net";
 import { config } from "./config.js";
+import { createSites } from "./sites.js";
+import { compileAllowlist, isPrivateIp } from "./rules.js";
 
 const REASONS = { 200: "OK", 400: "Bad Request", 403: "Forbidden", 405: "Method Not Allowed", 501: "Not Implemented", 413: "Payload Too Large", 404: "Not Found", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable" };
 const enc = new TextEncoder();
@@ -10,7 +12,6 @@ function findHeadEnd(buf, from) {
 }
 const dec = new TextDecoder("latin1");
 const MAX_HEAD = 16 * 1024;
-const MAX_BODY = 64 * 1024;
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const HOP_BY_HOP = ["host", "connection", "content-length", "transfer-encoding", "te", "upgrade", "keep-alive", "proxy-connection", "trailer"];
 const MAX_FIELD = 256; // path / user-agent kept in state and logs
@@ -18,51 +19,57 @@ const CACHE_TTL_MS = 5000;
 const STALE_MS = 60000;
 
 /** Raw-TCP HTTP reverse proxy: parse -> detector verdict -> load-balanced upstream (or cache) -> respond. */
-export function startProxy({ cfg = config, detector, metrics, writer, log }) {
-  const upstreams = cfg.upstreams.map((addr) => ({ addr, healthy: true }));
-  const cache = new Map();
+export function startProxy({ cfg = config, detector, metrics, writer, log, sites: sharedSites }) {
+  const sites = sharedSites ?? createSites({ cfg, log }); // multi-site registry; without one, only the default UPSTREAMS exist
+  const cache = new Map(); // "host + target" -> response (a cache entry is never shared across sites)
   const inflight = new Map(); // cache key -> pending upstream promise
   let active = 0; // upstream calls in flight
   const conns = new Map(); // peer ip -> open connection count
-  let rr = 0;
+  const trustedList = compileAllowlist(cfg.trustedProxies);
+  /** Peers that are our own platform proxy (Fly, Caddy, a load balancer): never judged as clients, and allowed to name the real client. */
+  const isTrusted = (peer) => trustedList(peer) || (cfg.trustPrivatePeers && isPrivateIp(peer));
 
-  async function pollHealth() {
-    for (const u of upstreams) {
-      try {
-        const r = await fetch(`http://${u.addr}/healthz`, { signal: AbortSignal.timeout(1000) });
-        u.healthy = r.ok;
-      } catch {
-        u.healthy = false;
-      }
-    }
-  }
-  pollHealth();
-  const healthTimer = setInterval(pollHealth, 2000);
-
-  function pickUpstream(skip) {
-    for (let i = 0; i < upstreams.length; i++) {
-      const u = upstreams[rr++ % upstreams.length];
+  function pickUpstream(site, skip) {
+    for (let i = 0; i < site.origins.length; i++) {
+      const u = site.origins[site.rr++ % site.origins.length];
       if (u.healthy && u !== skip) return u;
     }
     return null;
   }
 
-  /** Forwards to a healthy upstream, failing over once. Only network errors demote an upstream. */
-  async function forward(method, target, headers, body) {
+  /** Reads a response body but gives up beyond maxResponseBytes: the proxy buffers whole responses, so one huge download must not exhaust memory. */
+  async function readCapped(res) {
+    const chunks = [];
+    let n = 0;
+    for await (const c of res.body ?? []) {
+      n += c.length;
+      if (n > cfg.maxResponseBytes) return null;
+      chunks.push(c);
+    }
+    const out = new Uint8Array(n);
+    let at = 0;
+    for (const c of chunks) { out.set(c, at); at += c.length; }
+    return out;
+  }
+
+  /** Forwards to a healthy origin of the site, failing over once. Only network errors demote an origin. */
+  async function forward(site, method, target, headers, body) {
     let tried = null;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const u = pickUpstream(tried);
+      const u = pickUpstream(site, tried);
       if (!u) break;
       try {
-        const res = await fetch(`http://${u.addr}${target}`, {
-          method, headers, body: body?.length ? body : undefined, redirect: "manual", signal: AbortSignal.timeout(5000),
+        const res = await fetch(`${u.base}${target}`, {
+          method, headers, body: body?.length ? body : undefined, redirect: "manual", signal: AbortSignal.timeout(cfg.originTimeoutMs),
         });
-        return { status: res.status, headers: res.headers, body: new Uint8Array(await res.arrayBuffer()) };
+        const data = await readCapped(res);
+        if (!data) return { tooBig: true };
+        return { status: res.status, headers: res.headers, body: data };
       } catch (err) {
         // only a refused/reset connection says the backend is down; a slow answer or a bad request must not take it out of rotation
         if (/refused|reset|closed|unreachable|ECONN|EHOST/i.test(`${err?.code} ${err?.message}`) && err?.name !== "TimeoutError") u.healthy = false;
         tried = u;
-        log("warn", "upstream failed, failing over", { upstream: u.addr, err: String(err?.code ?? err?.name) });
+        log("warn", "origin failed, failing over", { origin: u.addr, err: String(err?.code ?? err?.name) });
       }
     }
     return null;
@@ -94,8 +101,12 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     return { method, target, headers };
   }
 
-  /** Source address to judge. XFF is honoured only when enabled, and then only the right-most hop not added by one of our own proxies. */
-  function clientIp(peerIp, xff) {
+  /** Source address to judge: a platform header (e.g. Fly-Client-IP) from a trusted peer, else X-Forwarded-For when enabled
+   *  (right-most hop not added by our own proxies), else the TCP peer. Client-controlled values are only ever honoured when explicitly trusted. */
+  function clientIp(peerIp, headers) {
+    const named = cfg.clientIpHeader && isTrusted(peerIp) ? (headers[cfg.clientIpHeader.toLowerCase()] ?? "").trim() : "";
+    if (named && isIP(named)) return named;
+    const xff = headers["x-forwarded-for"];
     if (!cfg.trustXff || !xff) return peerIp;
     const hops = xff.split(",").map((x) => x.trim());
     for (let i = hops.length - 1; i >= 0; i--) if (!cfg.trustedProxies.includes(hops[i])) return isIP(hops[i]) ? hops[i] : peerIp;
@@ -106,20 +117,21 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     const t0 = performance.now();
     const { method, target, headers } = req;
     if (target === "/__shield/healthz") { // for an LB / keepalived: 200 while at least one backend is healthy
-      const up = upstreams.filter((u) => u.healthy).length;
+      const up = sites.origins().filter((u) => u.healthy).length;
       return send(socket, up ? 200 : 503, { "content-type": "application/json" }, enc.encode(JSON.stringify({ status: up ? "ok" : "no healthy backend", mode: detector.state.mode, backendsUp: up })));
     }
-    const ip = clientIp(peerIp, headers["x-forwarded-for"]);
+    const ip = clientIp(peerIp, headers);
+    const host = sites.normalizeHost(headers.host);
     const path = target.split("?")[0].slice(0, MAX_FIELD);
     const ua = (headers["user-agent"] ?? "").slice(0, MAX_FIELD);
     // browser fingerprint: real browsers of one version send the same UA, language, accept and header-name set; a script rarely copies all four
     const fp = `${ua}|${(headers["accept-language"] ?? "").slice(0, 32)}|${(headers.accept ?? "").slice(0, 64)}|${Object.keys(headers).length}`;
-    const verdict = detector.check({ ip, path, ua, fp, method, headers });
+    const verdict = detector.check({ ip, path: `${host}${path}`, ua, fp, method, headers }); // path is per site: two sites' "/" must not share a baseline
     const done = (status, extra = {}) => {
       const latency = performance.now() - t0;
       const blocked = verdict.action === "block" || verdict.action === "limit";
       metrics.recordRequest({ served: status < 500 && !blocked, blocked, latencyMs: latency, cached: extra.cached });
-      const row = { ts: Date.now(), ip, method, path, ua, status, latency, verdict: verdict.action, rule: verdict.rule, mlScore: verdict.mlScore };
+      const row = { ts: Date.now(), ip, method, path, ua, status, latency, verdict: verdict.action, rule: verdict.rule, mlScore: verdict.mlScore, host };
       writer.write(row);
       metrics.emit({ kind: "req", ip, method, path, status, ms: Math.round(latency * 10) / 10, verdict: verdict.action, rule: verdict.rule, cached: !!extra.cached });
     };
@@ -145,9 +157,14 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
       sendText(socket, 501, "transfer-encoding not supported\n");
       return done(501);
     }
+    const site = sites.resolve(host);
+    if (!site) { // not a registered site: nothing to forward to
+      sendText(socket, 404, "no protected site is configured for this host\n");
+      return done(404);
+    }
     // requests carrying credentials are per-user: never answer them from, or store them in, the shared cache
     const personal = !!(headers.cookie || headers.authorization);
-    const key = target;
+    const key = `${host}${target}`;
     const cacheable = method === "GET" && !personal && !target.includes("?"); // unique query strings would bypass and then evict the cache
     const hit = cacheable ? cache.get(key) : null;
     const fresh = hit && Date.now() - hit.at < (detector.state.mode === "under_attack" ? STALE_MS : CACHE_TTL_MS);
@@ -156,10 +173,10 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
       return done(hit.status, { cached: true });
     }
 
-    const fwdHeaders = { ...headers, "x-forwarded-for": ip };
+    const fwdHeaders = { ...headers, "x-forwarded-for": ip, "x-forwarded-host": host };
     for (const h of HOP_BY_HOP) delete fwdHeaders[h];
     // identical cacheable GETs in flight share one upstream call; total in-flight upstream calls are capped so a flood of cache misses cannot pile onto the backend
-    const call = () => forward(method, target, fwdHeaders, body);
+    const call = () => forward(site, method, target, fwdHeaders, body);
     let res;
     if (cacheable && inflight.has(key)) res = await inflight.get(key);
     else if (active >= cfg.maxUpstreamInflight) {
@@ -170,6 +187,10 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
       const p = call().finally(() => { active--; inflight.delete(key); });
       if (cacheable) inflight.set(key, p);
       res = await p;
+    }
+    if (res?.tooBig) {
+      sendText(socket, 502, "origin response too large for the shield to buffer\n");
+      return done(502);
     }
     if (!res) {
       if (hit) {
@@ -200,7 +221,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
       return socket.terminate();
     }
     metrics.recordSlow();
-    detector.slow(st.ip, kind);
+    if (!isTrusted(st.ip)) detector.slow(st.ip, kind); // a platform proxy stalling is not a client attack
     metrics.emit({ kind: "slow", ip: st.ip, rule: kind });
     st.handled = true;
     socket.terminate();
@@ -220,7 +241,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
         const n = (conns.get(ip) ?? 0) + 1;
         conns.set(ip, n);
         socket.data = { ip, counted: true, handled: true, timer: null }; // so close() always releases this slot
-        if (n > cfg.detector.maxConnsPerIp && !detector.allowed(ip)) {
+        if (n > cfg.detector.maxConnsPerIp && !detector.allowed(ip) && !isTrusted(ip)) {
           detector.connFlood(ip, n);
           metrics.recordBlockedConn();
           return socket.terminate();
@@ -256,7 +277,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
           return req ? sendText(socket, 400, `bad request: ${req.bad ?? "invalid content-length"}\n`) : socket.end();
         }
         const declared = Number(req.headers["content-length"] ?? 0) || 0;
-        if (declared > MAX_BODY || declared < 0) { // never forward a truncated body: reject it
+        if (declared > cfg.maxBodyBytes || declared < 0) { // never forward a truncated body: reject it
           st.handled = true;
           clearTimeout(st.timer);
           return sendText(socket, 413, "request body too large\n");
@@ -288,5 +309,5 @@ export function startProxy({ cfg = config, detector, metrics, writer, log }) {
     },
   });
   log("info", "shield proxy listening", { port: cfg.proxyPort, upstreams: cfg.upstreams });
-  return { upstreams, cache, port: server.port, stop() { clearInterval(healthTimer); server.stop(true); } };
+  return { get upstreams() { return sites.origins(); }, sites, cache, port: server.port, stop() { if (!sharedSites) sites.stop(); server.stop(true); } };
 }

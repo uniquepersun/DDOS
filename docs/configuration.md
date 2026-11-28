@@ -6,7 +6,7 @@ Every tunable is an environment variable read once in `shield/src/config.js`. Th
 |---|---|---|
 | `SHIELD_PORT` | `8080` | public port of the protected site |
 | `DASHBOARD_PORT` | `8000` | dashboard + JSON API (keep on the LAN) |
-| `UPSTREAMS` | `127.0.0.1:9001,127.0.0.1:9002` | comma-separated backends, round-robin |
+| `UPSTREAMS` | `127.0.0.1:9001,127.0.0.1:9002` | default backends for unregistered hosts (set empty in multi-site mode) |
 | `NFT` | `0` | kernel-level blocking with nftables (Linux, needs CAP_NET_ADMIN) |
 | `MODEL_PATH` | `data/model.json` | ML weights; hot-reloaded when ml/train.py rewrites it |
 | `DASHBOARD_TOKEN` | `(empty)` | if set, unblock/reset need header x-token |
@@ -14,6 +14,12 @@ Every tunable is an environment variable read once in `shield/src/config.js`. Th
 | `DB_PATH` | `data/shield.db` | SQLite file |
 | `LOG_DIR` | `data/logs` | JSON-lines logs with size rotation |
 | `TRUST_XFF` | `0` | honour X-Forwarded-For (demo / behind own proxy only) |
+| `CLIENT_IP_HEADER` | `(empty)` | e.g. Fly-Client-IP: header carrying the real client address, honoured only from trusted peers |
+| `TRUST_PRIVATE_PEERS` | `0` | peers on private/loopback addresses are our own platform proxy (Fly, Caddy, a load balancer) |
+| `ALLOW_PRIVATE_ORIGINS` | `0` | allow registered sites whose origin is on a private network (LAN demo only) |
+| `MAX_BODY_BYTES` | `1048576` | largest request body buffered and forwarded (larger gets 413) |
+| `MAX_RESPONSE_BYTES` | `10485760` | largest origin response buffered (larger gets 502; keep downloads/video off the protected host) |
+| `ORIGIN_TIMEOUT_MS` | `10000` | give up on a slow origin after this |
 | `TRUSTED_PROXIES` | `(empty)` | proxies whose X-Forwarded-For hops are skipped |
 | `ALLOWLIST` | `(empty)` | IPs / IPv4 CIDRs that are never blocked |
 | `SERVER_CITY` | `Bengaluru` | where the globe draws the server |

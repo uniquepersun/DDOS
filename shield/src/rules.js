@@ -95,3 +95,9 @@ export function compileAllowlist(list) {
   }
   return (ip) => exact.has(ip) || (nets.length > 0 && /^\d+\.\d+\.\d+\.\d+$/.test(ip) && nets.some(([net, mask]) => (ipv4ToInt(ip) & mask) >>> 0 === net));
 }
+
+/** Loopback, RFC1918, link-local, CGNAT or IPv6 unique-local/link-local: addresses that must never be a customer origin, and the only peers trusted without a token. */
+export function isPrivateIp(ip = "") {
+  const a = ip.replace(/^::ffff:/, "");
+  return a === "::1" || a === "::" || /^(0\.|127\.|10\.|192\.168\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a) || /^f[cd][0-9a-f]{2}:|^fe[89ab][0-9a-f]:/i.test(a);
+}

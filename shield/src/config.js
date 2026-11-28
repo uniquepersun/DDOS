@@ -9,7 +9,7 @@ const str = (k, d) => process.env[k] ?? d;
 export const config = {
   proxyPort: num("SHIELD_PORT", 8080), // public port of the protected site
   dashboardPort: num("DASHBOARD_PORT", 8000), // dashboard + JSON API (keep on the LAN)
-  upstreams: str("UPSTREAMS", "127.0.0.1:9001,127.0.0.1:9002").split(","), // comma-separated backends, round-robin
+  upstreams: str("UPSTREAMS", "127.0.0.1:9001,127.0.0.1:9002").split(",").map((x) => x.trim()).filter(Boolean), // default backends for unregistered hosts (set empty in multi-site mode)
   nft: str("NFT", "0") === "1", // kernel-level blocking with nftables (Linux, needs CAP_NET_ADMIN)
   modelPath: str("MODEL_PATH", "data/model.json"), // ML weights; hot-reloaded when ml/train.py rewrites it
   dashboardToken: str("DASHBOARD_TOKEN", ""), // if set, unblock/reset need header x-token
@@ -18,6 +18,12 @@ export const config = {
   logDir: str("LOG_DIR", "data/logs"), // JSON-lines logs with size rotation
   // X-Forwarded-For is client-controlled. Off by default; set TRUST_XFF=1 only for a one-laptop demo, or behind a proxy listed in TRUSTED_PROXIES.
   trustXff: str("TRUST_XFF", "0") === "1", // honour X-Forwarded-For (demo / behind own proxy only)
+  clientIpHeader: str("CLIENT_IP_HEADER", ""), // e.g. Fly-Client-IP: header carrying the real client address, honoured only from trusted peers
+  trustPrivatePeers: str("TRUST_PRIVATE_PEERS", "0") === "1", // peers on private/loopback addresses are our own platform proxy (Fly, Caddy, a load balancer)
+  allowPrivateOrigins: str("ALLOW_PRIVATE_ORIGINS", "0") === "1", // allow registered sites whose origin is on a private network (LAN demo only)
+  maxBodyBytes: num("MAX_BODY_BYTES", 1048576), // largest request body buffered and forwarded (larger gets 413)
+  maxResponseBytes: num("MAX_RESPONSE_BYTES", 10485760), // largest origin response buffered (larger gets 502; keep downloads/video off the protected host)
+  originTimeoutMs: num("ORIGIN_TIMEOUT_MS", 10000), // give up on a slow origin after this
   trustedProxies: str("TRUSTED_PROXIES", "").split(",").map((x) => x.trim()).filter(Boolean), // proxies whose X-Forwarded-For hops are skipped
   allowlist: str("ALLOWLIST", "").split(",").map((x) => x.trim()).filter(Boolean), // IPs / IPv4 CIDRs that are never blocked
   serverLocation: { name: str("SERVER_CITY", "Bengaluru"), lat: num("SERVER_LAT", 12.97), lng: num("SERVER_LNG", 77.59) }, // where the globe draws the server
