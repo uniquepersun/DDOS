@@ -1,0 +1,22 @@
+# VPS deployment:  DASHBOARD_TOKEN=$(openssl rand -hex 24) docker compose up -d
+services:
+  shield:
+    build: .
+    restart: always
+    environment:
+      UPSTREAMS: ""                 # multi-site mode
+      TRUST_PRIVATE_PEERS: "1"      # Caddy reaches the shield over the private compose network
+      TRUST_XFF: "1"                # Caddy appends the real client address to X-Forwarded-For
+      TRUSTED_PROXIES: ""           # (the right-most hop is Caddy's own observation, which is the real client)
+      DASHBOARD_TOKEN: ${DASHBOARD_TOKEN:?set DASHBOARD_TOKEN}
+    volumes: ["shield-data:/data"]
+    ports: ["127.0.0.1:8000:8000"]  # dashboard and control API: this machine only (use an SSH tunnel)
+  caddy:
+    image: caddy:2
+    restart: always
+    ports: ["80:80", "443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy-data:/data"]
+    depends_on: [shield]
+volumes:
+  shield-data:
+  caddy-data:

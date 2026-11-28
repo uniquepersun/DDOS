@@ -144,3 +144,26 @@ test("sites API: register, hide origins from anonymous readers, allow-check for 
     expect((await fetch(url("/api/allow?domain=a.test"))).status).toBe(404);
   } finally { api.stop(); m.stop(); o.stop(true); }
 }, 20000);
+
+test("health endpoint: a shield with no sites yet is healthy (so a platform check passes before onboarding)", async () => {
+  const m = multi();
+  try {
+    const out = await raw(m.proxy.port, "GET /__shield/healthz HTTP/1.1\r\nHost: anything\r\n\r\n");
+    expect(out).toContain("200");
+    expect(out).toContain('"backendsUp":0');
+  } finally { m.stop(); }
+});
+
+test("origin secret is sent to origins, client-supplied copies are replaced, and Vary responses are not cached", async () => {
+  let n = 0;
+  const o = origin("O", (r) => (new URL(r.url).pathname === "/v" ? new Response(`v${++n}`, { headers: { vary: "Accept-Language" } }) : new Response(`secret=${r.headers.get("x-shield-secret")}`)));
+  const m = multi({ originSecret: "s3cr3t" });
+  try {
+    await m.sites.add("a.test", [`http://127.0.0.1:${o.port}`]);
+    expect(await raw(m.proxy.port, "GET /s HTTP/1.1\r\nHost: a.test\r\nX-Shield-Secret: forged\r\n\r\n")).toContain("secret=s3cr3t");
+    const a = await raw(m.proxy.port, "GET /v HTTP/1.1\r\nHost: a.test\r\nAccept-Language: en\r\n\r\n");
+    const b = await raw(m.proxy.port, "GET /v HTTP/1.1\r\nHost: a.test\r\nAccept-Language: hi\r\n\r\n");
+    expect(a).toContain("v1");
+    expect(b).toContain("v2");
+  } finally { m.stop(); o.stop(true); }
+}, 15000);

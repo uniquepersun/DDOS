@@ -117,8 +117,10 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
     const t0 = performance.now();
     const { method, target, headers } = req;
     if (target === "/__shield/healthz") { // for an LB / keepalived: 200 while at least one backend is healthy
-      const up = sites.origins().filter((u) => u.healthy).length;
-      return send(socket, up ? 200 : 503, { "content-type": "application/json" }, enc.encode(JSON.stringify({ status: up ? "ok" : "no healthy backend", mode: detector.state.mode, backendsUp: up })));
+      const all = sites.origins();
+      const up = all.filter((u) => u.healthy).length;
+      const ok = up > 0 || all.length === 0; // a fresh multi-site shield with no sites yet is healthy; one site's origin being down is not the shield's failure
+      return send(socket, ok ? 200 : 503, { "content-type": "application/json" }, enc.encode(JSON.stringify({ status: ok ? "ok" : "no healthy backend", mode: detector.state.mode, backendsUp: up })));
     }
     const ip = clientIp(peerIp, headers);
     const host = sites.normalizeHost(headers.host);
@@ -175,6 +177,8 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
 
     const fwdHeaders = { ...headers, "x-forwarded-for": ip, "x-forwarded-host": host };
     for (const h of HOP_BY_HOP) delete fwdHeaders[h];
+    delete fwdHeaders["x-shield-secret"]; // never let a client forge or read our origin credential
+    if (cfg.originSecret) fwdHeaders["x-shield-secret"] = cfg.originSecret; // the origin rejects requests without it: traffic that bypasses the shield is refused
     // identical cacheable GETs in flight share one upstream call; total in-flight upstream calls are capped so a flood of cache misses cannot pile onto the backend
     const call = () => forward(site, method, target, fwdHeaders, body);
     let res;
@@ -205,7 +209,8 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
     if (method === "HEAD" && res.headers.get("content-length")) outHeaders["content-length"] = res.headers.get("content-length");
     const cookies = res.headers.getSetCookie();
     if (cookies.length) outHeaders["set-cookie"] = cookies;
-    const shareable = !cookies.length && !/private|no-store/i.test(outHeaders["cache-control"] ?? "") && !personal;
+    const vary = (res.headers.get("vary") ?? "").trim().toLowerCase();
+    const shareable = !cookies.length && !/private|no-store/i.test(outHeaders["cache-control"] ?? "") && !personal && (!vary || vary === "accept-encoding"); // a response that varies by another header (language, device) must not be shared
     if (cacheable && res.status === 200 && shareable && res.body.length < 256 * 1024) {
       cache.set(key, { at: Date.now(), status: res.status, headers: outHeaders, body: res.body });
       if (cache.size > 500) cache.delete(cache.keys().next().value);

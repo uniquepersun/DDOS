@@ -23,6 +23,7 @@ export const config = {
   allowPrivateOrigins: str("ALLOW_PRIVATE_ORIGINS", "0") === "1", // allow registered sites whose origin is on a private network (LAN demo only)
   maxBodyBytes: num("MAX_BODY_BYTES", 1048576), // largest request body buffered and forwarded (larger gets 413)
   maxResponseBytes: num("MAX_RESPONSE_BYTES", 10485760), // largest origin response buffered (larger gets 502; keep downloads/video off the protected host)
+  originSecret: str("ORIGIN_SECRET", ""), // if set, sent to origins as header X-Shield-Secret so they can refuse traffic that bypasses the shield
   originTimeoutMs: num("ORIGIN_TIMEOUT_MS", 10000), // give up on a slow origin after this
   trustedProxies: str("TRUSTED_PROXIES", "").split(",").map((x) => x.trim()).filter(Boolean), // proxies whose X-Forwarded-For hops are skipped
   allowlist: str("ALLOWLIST", "").split(",").map((x) => x.trim()).filter(Boolean), // IPs / IPv4 CIDRs that are never blocked

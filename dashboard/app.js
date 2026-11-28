@@ -74,7 +74,8 @@ function arc(g) {
 
 // --- tables ---
 async function refresh() {
-  const [b, i] = await Promise.all([get("/api/blocks"), get("/api/incidents")]);
+  const [b, i, sites] = await Promise.all([get("/api/blocks"), get("/api/incidents"), get("/api/sites")]);
+  $("sites").replaceChildren(...sites.map((x) => el("li", `${x.healthy === x.origins ? "●" : "○"} ${x.host} · ${x.healthy}/${x.origins} origins up`)));
   $("blocks").replaceChildren(...b.active.map((x) => {
     const tr = el("tr"), btn = el("button", "unblock", "btn");
     btn.onclick = () => post("/api/unblock", { ip: x.ip }).then(refresh);

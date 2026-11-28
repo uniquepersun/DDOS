@@ -19,6 +19,7 @@ Every tunable is an environment variable read once in `shield/src/config.js`. Th
 | `ALLOW_PRIVATE_ORIGINS` | `0` | allow registered sites whose origin is on a private network (LAN demo only) |
 | `MAX_BODY_BYTES` | `1048576` | largest request body buffered and forwarded (larger gets 413) |
 | `MAX_RESPONSE_BYTES` | `10485760` | largest origin response buffered (larger gets 502; keep downloads/video off the protected host) |
+| `ORIGIN_SECRET` | `(empty)` | if set, sent to origins as header X-Shield-Secret so they can refuse traffic that bypasses the shield |
 | `ORIGIN_TIMEOUT_MS` | `10000` | give up on a slow origin after this |
 | `TRUSTED_PROXIES` | `(empty)` | proxies whose X-Forwarded-For hops are skipped |
 | `ALLOWLIST` | `(empty)` | IPs / IPv4 CIDRs that are never blocked |

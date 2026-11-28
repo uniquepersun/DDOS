@@ -28,11 +28,20 @@ To try detection on one laptop, start the shield with `bun run demo` (`TRUST_XFF
 
 Details, thresholds and responses: [docs/architecture.md](docs/architecture.md).
 
+## Protect any site
+The shield can front any number of websites: register a domain and its origin, point DNS at the shield, done.
+```sh
+bun scripts/site.js add www.example.com https://origin.example.com
+bun scripts/site.js check www.example.com
+```
+Hosting options and what they cost: [docs/hosting.md](docs/hosting.md) (Fly.io recommended, a VPS with Docker Compose also works, Vercel does not fit). Step-by-step onboarding and the compatibility limits: [docs/onboarding.md](docs/onboarding.md). Deploy files: `Dockerfile`, `fly.toml`, `docker-compose.yml`, `Caddyfile`.
+
 ## Documentation
 - [Architecture](docs/architecture.md): prototype and reference cloud design, rule table, response ladder
 - [Threat model](docs/threat-model.md): each assumption, what is built, designed or out of scope, limitations
 - [Evaluation](docs/evaluation.md): method, measured detection and recovery, known weaknesses
 - [Configuration](docs/configuration.md): every environment variable (generated from the code)
+- [Hosting the shield](docs/hosting.md) and [onboarding a site](docs/onboarding.md)
 - [Deployment on a Raspberry Pi](docs/deploy.md): systemd units, nftables, backend lockdown, high availability
 - [Problem statement](docs/problem-statement.md)
 
