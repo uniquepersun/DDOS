@@ -40,6 +40,9 @@ flowchart TB
 
 What is built and what is design only is stated plainly in the [threat model](threat-model.md).
 
+## Multi-site mode
+The shield can protect many websites at once. Each registered site maps a host name to one or more origin servers (`bun scripts/site.js add`, or the control API); requests are routed by their `Host` header, each site has its own response cache and traffic baselines, and per-site request and block counts are shown on the dashboard. Unregistered hosts get a 404, so the shield is not an open proxy, and origins that resolve to private addresses are refused. Hosting and onboarding: [hosting](hosting.md), [onboarding](onboarding.md).
+
 ## Tech stack
 | Layer | Choice | Why |
 |---|---|---|

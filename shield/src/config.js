@@ -44,6 +44,7 @@ export const config = {
     oddHourFactor: num("ODD_HOUR_FACTOR", 5), // spike = this many times the usual rate for the current hour
     oddHourWarmTicks: num("ODD_HOUR_WARM_TICKS", 600), // seconds of calm data an hour needs before it is trusted as a baseline
     maxTrackedIps: num("MAX_TRACKED_IPS", 100000), // per-source state cap (oldest evicted); bounds RAM under spoofed floods
+    limitOnly: str("LIMIT_ONLY", "").split(",").map((x) => x.trim()).filter(Boolean), // IPs / IPv4 CIDRs that are throttled (429) but never blocked, e.g. internal services
     maxConnsPerIp: num("MAX_CONNS_PER_IP", 40), // simultaneous connections per source before a connection-flood block
     strikeDecayMs: num("STRIKE_DECAY_MS", 600000), // quiet time after which a host's repeat-offender count resets
     blockTtlMs: num("BLOCK_TTL_MS", 60000), // first block lasts this long; doubles per repeat offence

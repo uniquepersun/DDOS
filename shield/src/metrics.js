@@ -2,6 +2,7 @@
 export function createMetrics({ now = () => Date.now(), ringSize = 500 } = {}) {
   const c = { requests: 0, served: 0, blocked: 0, blockedConns: 0, slow: 0, cacheHits: 0, errors: 0 };
   const lat = [];
+  const perSite = new Map(); // site -> { total, blocked }; keyed by registered site only, so a spoofed Host header cannot grow it
   const series = new Map(); // second -> {total, served, blocked}
   const ring = [];
   const subs = new Set();
@@ -19,7 +20,14 @@ export function createMetrics({ now = () => Date.now(), ringSize = 500 } = {}) {
 
   return {
     counters: c,
-    recordRequest({ served, blocked, latencyMs, cached }) {
+    siteStats: () => Object.fromEntries(perSite),
+    recordRequest({ served, blocked, latencyMs, cached, site }) {
+      if (site) {
+        const t = perSite.get(site) ?? { total: 0, blocked: 0 };
+        t.total++;
+        if (blocked) t.blocked++;
+        perSite.set(site, t);
+      }
       c.requests++;
       const b = bucket();
       b.total++;

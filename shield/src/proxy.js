@@ -132,7 +132,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
     const done = (status, extra = {}) => {
       const latency = performance.now() - t0;
       const blocked = verdict.action === "block" || verdict.action === "limit";
-      metrics.recordRequest({ served: status < 500 && !blocked, blocked, latencyMs: latency, cached: extra.cached });
+      metrics.recordRequest({ served: status < 500 && !blocked, blocked, latencyMs: latency, cached: extra.cached, site: sites.has(host) ? host : undefined });
       const row = { ts: Date.now(), ip, method, path, ua, status, latency, verdict: verdict.action, rule: verdict.rule, mlScore: verdict.mlScore, host };
       writer.write(row);
       metrics.emit({ kind: "req", ip, method, path, status, ms: Math.round(latency * 10) / 10, verdict: verdict.action, rule: verdict.rule, cached: !!extra.cached });

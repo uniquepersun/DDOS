@@ -14,6 +14,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   const slowHits = new Map(); // ip -> timestamps of timed-out (slowloris / slow POST) connections
   // never judge or block: the allowlist (IPs or IPv4 CIDRs) and our own loopback address (blocking it would cut off the proxy itself)
   const listed = compileAllowlist(allowlist);
+  const limitOnly = compileAllowlist(cfg.limitOnly); // trusted-but-not-immune hosts (e.g. internal services): throttled, never blocked
   const allow = { has: (ip) => protect(ip) || listed(ip) };
   const baseline = new Map(); // path -> EWMA of requests per window in normal times
   const state = { mode: "normal", incident: null, lastTrigger: 0, surgePaths: [], periodic: null };
@@ -168,7 +169,9 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     metrics.emit({ kind: "mode", mode });
   }
 
+  /** Blocks `ip`; returns false when it is a limit-only host (the caller then answers 429 instead of 403). */
   function block(ip, rule, detail, firstSeen) {
+    if (limitOnly(ip)) return false;
     const t = now();
     const w = win.get(ip);
     const old = strikes.get(ip);
@@ -189,6 +192,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     recentBlocks.push(t);
     while (recentBlocks[0] < t - cfg.windowMs) recentBlocks.shift();
     if (recentBlocks.length >= 3) setMode("under_attack");
+    return true;
   }
 
   function unblock(ip, reason = "expired") {
@@ -263,16 +267,14 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
       trim(w, t);
 
       if (w.times.length > cfg.ipLimit) {
-        block(ip, "ip_rate", `${w.times.length} requests in ${cfg.windowMs / 1000}s (limit ${cfg.ipLimit})`, w.times[0]);
-        return { action: "block", rule: "ip_rate" };
+        return block(ip, "ip_rate", `${w.times.length} requests in ${cfg.windowMs / 1000}s (limit ${cfg.ipLimit})`, w.times[0]) ? { action: "block", rule: "ip_rate" } : { action: "limit", rule: "ip_rate" };
       }
       let mlScore;
       if (ml && w.times.length >= (cfg.mlMinReqs)) {
         const v = features(w.times, w.reqs, cfg);
         mlScore = ml.score(v);
         if (mlScore > (cfg.mlThreshold)) {
-          block(ip, "ml_anomaly", `anomaly score ${mlScore.toFixed(2)} at ${w.times.length} requests/window`, w.times[0]);
-          return { action: "block", rule: "ml_anomaly", mlScore };
+          return block(ip, "ml_anomaly", `anomaly score ${mlScore.toFixed(2)} at ${w.times.length} requests/window`, w.times[0]) ? { action: "block", rule: "ml_anomaly", mlScore } : { action: "limit", rule: "ml_anomaly", mlScore };
         }
       }
       if (state.mode === "under_attack" && w.times.length > cfg.softLimit) return { action: "limit", rule: "soft_limit", mlScore };

@@ -13,7 +13,8 @@ How each assumption in the problem statement is handled. **Built** = implemented
 | Slow or malformed requests | Header and body timeouts, strict parser, size limits | Built |
 | Attacker sabotages the client-server link | Failover and stale-serve cover a failing backend link. TLS and mutual TLS between tiers would protect the link itself | Failover built, TLS designed |
 | Attack from outside the cloud | All of the above | Built |
-| Attack from inside the cloud | Backends should accept traffic only from the shield (firewall rule, see deploy notes); internal hosts that go through the shield are rate-limited like anyone else. Loopback is never blocked, since blocking it would cut off the proxy itself | Partly built |
+| Attack from inside the cloud | Backends should accept traffic only from the shield (firewall rule, see deploy notes); internal hosts that go through the shield are rate-limited like anyone else. Loopback is never blocked, since blocking it would cut off the proxy itself. `LIMIT_ONLY` lists trusted-but-not-immune hosts (internal services) that are throttled with 429 but never blocked | Built (backend lock-down is a deployment step) |
+| A customer registers an origin that points at the internal network (SSRF) | Origins must resolve to public addresses; re-checked at every health poll; internal targets refused | Built |
 | Spoofed source addresses | `X-Forwarded-For` ignored unless explicitly trusted, validated, trusted-proxy aware; the nftables set only receives real peers | Built |
 | Poisoning the learning | Bounded baseline growth, clamped weights, capped label rates, no self-training on the model's own blocks | Built (reduces, does not remove, the risk) |
 | Attacks on the dashboard | Control endpoints need a header that cross-site forms cannot send, plus a token when set; stream and query limits | Built |

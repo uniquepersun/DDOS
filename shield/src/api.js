@@ -122,7 +122,8 @@ export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.site
       if (p === "/api/sites" && req.method === "GET") {
         // origins are the secret a protection service keeps: show them only to a caller who passes the control check
         const full = controlOk();
-        return json(sites.list().map((s) => ({ host: s.host, origins: full ? s.origins : s.origins.length, healthy: s.origins.filter((o) => o.healthy).length })));
+        const stats = metrics.siteStats();
+        return json(sites.list().map((s) => ({ host: s.host, origins: full ? s.origins : s.origins.length, healthy: s.origins.filter((o) => o.healthy).length, requests: stats[s.host]?.total ?? 0, blocked: stats[s.host]?.blocked ?? 0 })));
       }
       if (p === "/api/sites" && req.method === "POST") {
         const body = await req.json().catch(() => null);

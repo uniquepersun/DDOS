@@ -167,3 +167,18 @@ test("origin secret is sent to origins, client-supplied copies are replaced, and
     expect(b).toContain("v2");
   } finally { m.stop(); o.stop(true); }
 }, 15000);
+
+test("per-site counters count registered sites only (a spoofed Host cannot grow them) and are shown by the sites API", async () => {
+  const o = origin("O");
+  const m = multi();
+  const api = startApi({ cfg: { ...m.cfg, dashboardPort: 0 }, db: m.db, metrics: m.metrics, detector: m.detector, proxy: m.proxy, sites: m.sites, log: () => {} });
+  try {
+    await m.sites.add("a.test", [`http://127.0.0.1:${o.port}`]);
+    for (let i = 0; i < 3; i++) await raw(m.proxy.port, `GET /p${i} HTTP/1.1\r\nHost: a.test\r\n\r\n`);
+    for (let i = 0; i < 5; i++) await raw(m.proxy.port, `GET / HTTP/1.1\r\nHost: junk${i}.example\r\n\r\n`);
+    expect(Object.keys(m.metrics.siteStats())).toEqual(["a.test"]);
+    const row = (await (await fetch(`http://127.0.0.1:${api.port}/api/sites`)).json())[0];
+    expect(row.requests).toBe(3);
+    expect(row.blocked).toBe(0);
+  } finally { api.stop(); m.stop(); o.stop(true); }
+}, 15000);

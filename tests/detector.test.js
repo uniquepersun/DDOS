@@ -3,7 +3,7 @@ import { createDetector } from "../shield/src/detector.js";
 import { createMetrics } from "../shield/src/metrics.js";
 import { openDb } from "../shield/src/db.js";
 
-const cfg = { maxTrackedIps: 100000, oddHourWarmTicks: 600, oddHourMinRps: 40, oddHourFactor: 5, regularMinReqs: 8, regularMinIps: 8, regularMaxCv: 0.3, strikeDecayMs: 600000, mlMinReqs: 15, mlThreshold: 0.8, windowMs: 5000, ipLimit: 20, softLimit: 8, blockTtlMs: 10000, maxBlockTtlMs: 40000, calmMs: 5000, globalRps: 1000 };
+const cfg = { limitOnly: [], maxTrackedIps: 100000, oddHourWarmTicks: 600, oddHourMinRps: 40, oddHourFactor: 5, regularMinReqs: 8, regularMinIps: 8, regularMaxCv: 0.3, strikeDecayMs: 600000, mlMinReqs: 15, mlThreshold: 0.8, windowMs: 5000, ipLimit: 20, softLimit: 8, blockTtlMs: 10000, maxBlockTtlMs: 40000, calmMs: 5000, globalRps: 1000 };
 
 function setup() {
   const clock = { t: 1_000_000 };
@@ -378,4 +378,16 @@ test("botnet profile groups by full browser fingerprint: same UA but different l
   same.tick(); varied.tick();
   expect(same.blocks().some((b) => b.rule === "botnet_profile")).toBe(true);
   expect(varied.blocks().some((b) => b.rule === "botnet_profile")).toBe(false);
+});
+
+test("limit-only hosts are throttled with 429-style verdicts but never blocked or striked", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const d = createDetector({ cfg: { ...cfg, limitOnly: ["10.9.0.0/24"] }, metrics: createMetrics({ now }), db: openDb(":memory:"), now, protect: () => false });
+  let last;
+  for (let i = 0; i < 40; i++) last = d.check(req("10.9.0.5"));
+  expect(last).toMatchObject({ action: "limit", rule: "ip_rate" });
+  expect(d.blocks().length).toBe(0);
+  for (let i = 0; i < 40; i++) last = d.check(req("11.9.0.5"));
+  expect(last.action).toBe("block"); // everyone else is still blocked
 });
