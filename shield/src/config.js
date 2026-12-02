@@ -8,7 +8,8 @@ const str = (k, d) => process.env[k] ?? d;
 
 export const config = {
   proxyPort: num("SHIELD_PORT", 8080), // public port of the protected site
-  dashboardPort: num("DASHBOARD_PORT", 8000), // dashboard + JSON API (keep on the LAN)
+  dashboardPort: num("DASHBOARD_PORT", 8000),
+  dashboardHost: str("DASHBOARD_HOST", "0.0.0.0"), // interface for the dashboard/API; "::" accepts IPv6 too (needed for Fly's private network between nodes) // dashboard + JSON API (keep on the LAN)
   upstreams: str("UPSTREAMS", "127.0.0.1:9001,127.0.0.1:9002").split(",").map((x) => x.trim()).filter(Boolean), // default backends for unregistered hosts (set empty in multi-site mode)
   nft: str("NFT", "0") === "1", // kernel-level blocking with nftables (Linux, needs CAP_NET_ADMIN)
   modelPath: str("MODEL_PATH", "data/model.json"), // ML weights; hot-reloaded when ml/train.py rewrites it

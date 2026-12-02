@@ -1,0 +1,26 @@
+# Two shield nodes on one LAN share a floating address (VRRP). Clients and DNS point at VIP; if the master's shield stops answering,
+# the backup takes the address over within a few seconds. Install keepalived on both nodes (apt install keepalived).
+# Node A: state MASTER, priority 150.   Node B: state BACKUP, priority 100.   Same virtual_router_id and auth_pass on both.
+vrrp_script check_shield {
+    script "/usr/bin/curl -fsS --max-time 2 http://127.0.0.1:8080/__shield/healthz"
+    interval 2
+    fall 2
+    rise 2
+}
+vrrp_instance SHIELD {
+    state MASTER            # BACKUP on the second node
+    interface eth0          # your network interface
+    virtual_router_id 51
+    priority 150            # 100 on the second node
+    advert_int 1
+    authentication {
+        auth_type PASS
+        auth_pass change-me
+    }
+    virtual_ipaddress {
+        192.168.1.200/24    # the floating address clients use
+    }
+    track_script {
+        check_shield
+    }
+}

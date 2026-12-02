@@ -5,7 +5,8 @@ Every tunable is an environment variable read once in `shield/src/config.js`. Th
 | Variable | Default | Meaning |
 |---|---|---|
 | `SHIELD_PORT` | `8080` | public port of the protected site |
-| `DASHBOARD_PORT` | `8000` | dashboard + JSON API (keep on the LAN) |
+| `DASHBOARD_PORT` | `8000` |  |
+| `DASHBOARD_HOST` | `0.0.0.0` | interface for the dashboard/API; "::" accepts IPv6 too (needed for Fly's private network between nodes) // dashboard + JSON API (keep on the LAN) |
 | `UPSTREAMS` | `127.0.0.1:9001,127.0.0.1:9002` | default backends for unregistered hosts (set empty in multi-site mode) |
 | `NFT` | `0` | kernel-level blocking with nftables (Linux, needs CAP_NET_ADMIN) |
 | `MODEL_PATH` | `data/model.json` | ML weights; hot-reloaded when ml/train.py rewrites it |

@@ -21,15 +21,16 @@ Facts above come from the Fly.io and Vercel documentation (custom domains and ce
 - **Runtime:** Bun 1.3 or newer (the container image `oven/bun:1` provides it). No other dependencies.
 - **Size:** 512 MB RAM minimum, 1 GB recommended once many sites are registered; one core (the shield is single-threaded); 1 GB disk for SQLite and logs.
 - **Network:** inbound 80 and 443 (Fly or Caddy terminate TLS and forward plain HTTP to the shield on 8080); outbound to your customers' origins. Keep the dashboard port (8000) off the public internet.
-- **State:** one machine only. The site registry, blocks and learned baselines live in that machine's SQLite file. Running two machines gives two independent shields with different site lists. Real high availability needs a shared store, which is not built.
+- **State:** each machine keeps its own SQLite file. Two machines stay in step through peer sync (sites, blocks, unblocks; see [high availability](high-availability.md)). Per-client request counts and learned baselines are per machine.
 - **Secrets:** `DASHBOARD_TOKEN` (protects the control API) and, optionally, `ORIGIN_SECRET`.
 
 ## Deploy on Fly.io
 ```sh
 fly launch --no-deploy --copy-config      # uses the fly.toml in this repo; choose a unique app name
-fly volumes create shield_data --size 1
+fly volumes create shield_data --size 1 --count 2
 fly secrets set DASHBOARD_TOKEN=$(openssl rand -hex 24) ORIGIN_SECRET=$(openssl rand -hex 24)
-fly deploy --ha=false                     # one machine: state is per machine
+fly deploy --ha=false                     # first machine
+fly scale count 2                         # second machine for failover (see high-availability.md)
 ```
 The dashboard and control API are not public. Reach them with `fly proxy 8000:8000` and open <http://localhost:8000>; the onboarding CLI uses the same tunnel (see [onboarding](onboarding.md)).
 

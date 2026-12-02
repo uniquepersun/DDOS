@@ -1,5 +1,15 @@
 # Deploying on a Raspberry Pi (Linux)
 
+## Quick path
+```sh
+git clone <repo> && cd <repo>
+sudo bash deploy/install-pi.sh     # installs Bun, nftables, the services and a random dashboard token
+bash deploy/pi-check.sh            # PASS/FAIL checklist
+```
+Then edit `/etc/shield.env` (see `deploy/shield.env.example`) and `sudo systemctl restart shield`. The manual steps below show what the script does.
+
+## Manual steps
+
 ```sh
 curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash      # bun at /usr/local/bin/bun
 sudo apt install nftables

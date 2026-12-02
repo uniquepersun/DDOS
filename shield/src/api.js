@@ -95,6 +95,7 @@ export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.site
 
   const server = Bun.serve({
     port: cfg.dashboardPort,
+    hostname: cfg.dashboardHost,
     idleTimeout: 0,
     async fetch(req, srv) {
       const url = new URL(req.url);

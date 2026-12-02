@@ -1,4 +1,5 @@
-# Deploy:  fly launch --no-deploy --copy-config   (then)   fly volumes create shield_data --size 1   fly secrets set DASHBOARD_TOKEN=$(openssl rand -hex 24)   fly deploy --ha=false
+# Deploy:  fly launch --no-deploy --copy-config   (then)   fly volumes create shield_data --size 1 --count 2   fly secrets set DASHBOARD_TOKEN=$(openssl rand -hex 24)   fly deploy --ha=false   (then)   fly scale count 2
+# Two machines share sites, blocks and unblocks over Fly's private network (PEERS below); each keeps its own volume.
 app = "my-ddos-shield"        # pick a unique name
 primary_region = "bom"        # pick the region closest to your sites
 
@@ -9,6 +10,8 @@ primary_region = "bom"        # pick the region closest to your sites
   TRUST_PRIVATE_PEERS = "1"            # the peer is Fly's proxy, on a private address
   CLIENT_IP_HEADER = "Fly-Client-IP"   # Fly puts the real client address here
   SERVER_CITY = "Mumbai"
+  DASHBOARD_HOST = "::"                # reachable by the other machine over the private network (never exposed publicly: only 8080 is in http_service)
+  PEERS = "http://my-ddos-shield.internal:8000"   # <app>.internal resolves to every machine; a node skips itself
 
 [http_service]
   internal_port = 8080                 # only the proxy port is public; the dashboard (:8000) is reached with `fly proxy 8000`
