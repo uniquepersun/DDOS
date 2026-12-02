@@ -5,12 +5,15 @@ import { createMetrics } from "./metrics.js";
 import { createDetector } from "./detector.js";
 import { createMl } from "./ml.js";
 import { createFirewall } from "./firewall.js";
+import { loadGeo } from "./geo.js";
 import { createSites } from "./sites.js";
+import { createPeers } from "./peers.js";
 import { startProxy } from "./proxy.js";
 import { startApi } from "./api.js";
 
 const log = createLogger("shield");
 const db = openDb();
+if (config.geoDb) loadGeo(config.geoDb).then((n) => log("info", n ? "geolocation database loaded" : "geolocation database not found, using demo cities", { ranges: n, file: config.geoDb })).catch((e) => log("warn", "geolocation database unusable", { err: String(e.message) }));
 db.run("UPDATE incidents SET ended_at = ? WHERE ended_at IS NULL", [Date.now()]); // left open by a previous crash or restart
 const metrics = createMetrics();
 const writer = createRequestWriter(db);
@@ -35,7 +38,8 @@ setInterval(purge, 600000);
 setInterval(() => fw.flush(), 1000);
 const sites = createSites({ db, cfg: config, log });
 const proxy = startProxy({ detector, metrics, writer, log, sites });
-const api = startApi({ cfg: config, db, metrics, detector, proxy, sites, log, getMl: ml.info });
+const peers = createPeers({ cfg: config, sites, detector, log });
+const api = startApi({ cfg: config, db, metrics, detector, proxy, sites, peers, log, getMl: ml.info });
 
 const shutdown = () => { ml.save(); writer.close(); proxy.stop(); api.stop(); process.exit(0); };
 process.on("SIGINT", shutdown);

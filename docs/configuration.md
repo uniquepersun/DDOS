@@ -11,6 +11,7 @@ Every tunable is an environment variable read once in `shield/src/config.js`. Th
 | `MODEL_PATH` | `data/model.json` | ML weights; hot-reloaded when ml/train.py rewrites it |
 | `DASHBOARD_TOKEN` | `(empty)` | if set, unblock/reset need header x-token |
 | `RETENTION_HOURS` | `24` | how long request/feature rows are kept |
+| `GEO_DB` | `(empty)` | geolocation database built by scripts/geo-download.js (e.g. data/geo/geo.bin); empty = fake demo cities. Costs ~100 MB RAM |
 | `DB_PATH` | `data/shield.db` | SQLite file |
 | `LOG_DIR` | `data/logs` | JSON-lines logs with size rotation |
 | `TRUST_XFF` | `0` | honour X-Forwarded-For (demo / behind own proxy only) |
@@ -20,6 +21,8 @@ Every tunable is an environment variable read once in `shield/src/config.js`. Th
 | `MAX_BODY_BYTES` | `1048576` | largest request body buffered and forwarded (larger gets 413) |
 | `MAX_RESPONSE_BYTES` | `10485760` | largest origin response buffered (larger gets 502; keep downloads/video off the protected host) |
 | `ORIGIN_SECRET` | `(empty)` | if set, sent to origins as header X-Shield-Secret so they can refuse traffic that bypasses the shield |
+| `PEERS` | `(empty)` | other shield nodes' dashboard/API URLs (http://node-b:8000); sites and blocks are shared with them |
+| `PEER_SYNC_MS` | `3000` | how often to pull from peers |
 | `ORIGIN_TIMEOUT_MS` | `10000` | give up on a slow origin after this |
 | `TRUSTED_PROXIES` | `(empty)` | proxies whose X-Forwarded-For hops are skipped |
 | `ALLOWLIST` | `(empty)` | IPs / IPv4 CIDRs that are never blocked |

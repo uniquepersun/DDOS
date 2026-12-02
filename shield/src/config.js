@@ -14,6 +14,7 @@ export const config = {
   modelPath: str("MODEL_PATH", "data/model.json"), // ML weights; hot-reloaded when ml/train.py rewrites it
   dashboardToken: str("DASHBOARD_TOKEN", ""), // if set, unblock/reset need header x-token
   retentionHours: num("RETENTION_HOURS", 24), // how long request/feature rows are kept
+  geoDb: str("GEO_DB", ""), // geolocation database built by scripts/geo-download.js (e.g. data/geo/geo.bin); empty = fake demo cities. Costs ~100 MB RAM
   dbPath: str("DB_PATH", "data/shield.db"), // SQLite file
   logDir: str("LOG_DIR", "data/logs"), // JSON-lines logs with size rotation
   // X-Forwarded-For is client-controlled. Off by default; set TRUST_XFF=1 only for a one-laptop demo, or behind a proxy listed in TRUSTED_PROXIES.
@@ -24,6 +25,8 @@ export const config = {
   maxBodyBytes: num("MAX_BODY_BYTES", 1048576), // largest request body buffered and forwarded (larger gets 413)
   maxResponseBytes: num("MAX_RESPONSE_BYTES", 10485760), // largest origin response buffered (larger gets 502; keep downloads/video off the protected host)
   originSecret: str("ORIGIN_SECRET", ""), // if set, sent to origins as header X-Shield-Secret so they can refuse traffic that bypasses the shield
+  peers: str("PEERS", "").split(",").map((x) => x.trim()).filter(Boolean), // other shield nodes' dashboard/API URLs (http://node-b:8000); sites and blocks are shared with them
+  peerSyncMs: num("PEER_SYNC_MS", 3000), // how often to pull from peers
   originTimeoutMs: num("ORIGIN_TIMEOUT_MS", 10000), // give up on a slow origin after this
   trustedProxies: str("TRUSTED_PROXIES", "").split(",").map((x) => x.trim()).filter(Boolean), // proxies whose X-Forwarded-For hops are skipped
   allowlist: str("ALLOWLIST", "").split(",").map((x) => x.trim()).filter(Boolean), // IPs / IPv4 CIDRs that are never blocked

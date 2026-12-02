@@ -79,7 +79,7 @@ async function refresh() {
   $("blocks").replaceChildren(...b.active.map((x) => {
     const tr = el("tr"), btn = el("button", "unblock", "btn");
     btn.onclick = () => post("/api/unblock", { ip: x.ip }).then(refresh);
-    tr.append(el("td", x.ip), el("td", x.rule ?? ""), el("td", `${Math.max(0, Math.round((x.expiresAt - Date.now()) / 1000))}s`), el("td"));
+    tr.append(el("td", x.ip), el("td", x.geo ? `${x.geo.city}${x.geo.country ? ", " + x.geo.country : ""}${x.geo.real ? "" : " (demo)"}` : ""), el("td", x.rule ?? ""), el("td", `${Math.max(0, Math.round((x.expiresAt - Date.now()) / 1000))}s`), el("td"));
     tr.lastChild.append(btn);
     return tr;
   }));

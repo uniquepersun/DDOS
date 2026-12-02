@@ -1,6 +1,7 @@
 import { join, normalize, sep } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import { isPrivateIp } from "./rules.js";
+import { locate } from "./geo.js";
 
 const STATIC_DIR = join(import.meta.dir, "../../dashboard");
 export { isPrivateIp }; // moved to rules.js (the proxy needs it too); re-exported for existing importers
@@ -10,7 +11,7 @@ const clampInt = (v, def, min, max) => Math.min(max, Math.max(min, Number.isFini
 const json = (data, init) => Response.json(data, { headers: { "cache-control": "no-store" }, ...init });
 
 /** Dashboard server: JSON API, Server-Sent-Events stream and static files, on its own port. */
-export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.sites, getMl = () => null, log }) {
+export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.sites, peers = null, getMl = () => null, log }) {
   const startedAt = Date.now();
   const q = {
     incidents: db.query("SELECT * FROM incidents ORDER BY id DESC LIMIT 20"),
@@ -47,6 +48,7 @@ export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.site
       totalLogged: c.logged,
       upstreams: proxy.upstreams.map((u) => ({ addr: u.addr, healthy: u.healthy })),
       sites: sites?.list().length ?? 0,
+      peers: peers ? { seen: peers.state.peersSeen, lastSync: peers.state.lastSync, errors: peers.state.errors } : null,
       ml: getMl(),
     };
   }
@@ -100,7 +102,7 @@ export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.site
       if (p === "/api/stats") return json(snapshot());
       if (p === "/api/series") return json(metrics.seriesLast(clampInt(url.searchParams.get("n"), 120, 1, 180)));
       if (p === "/api/stream") return stream(req);
-      if (p === "/api/blocks") return json({ active: detector.blocks(), history: q.blocks.all() });
+      if (p === "/api/blocks") return json({ active: detector.blocks().map(({ vec, ...b }) => ({ ...b, geo: locate(b.ip) })), history: q.blocks.all() });
       if (p === "/api/incidents") return json(q.incidents.all());
       if (p === "/api/requests") return json(q.requests.all(clampInt(url.searchParams.get("limit"), 100, 1, 500)));
       if (p === "/api/info") {
@@ -119,6 +121,7 @@ export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.site
       }
       // Caddy on-demand TLS asks here before it requests a certificate, so only registered domains can trigger issuance
       if (p === "/api/allow") return new Response(null, { status: sites?.has(url.searchParams.get("domain") ?? "") ? 200 : 404 });
+      if (p === "/api/sync") return peers && controlOk() ? json(peers.payload()) : json({ error: "forbidden" }, { status: 403 }); // peers only: it carries origins
       if (p === "/api/sites" && req.method === "GET") {
         // origins are the secret a protection service keeps: show them only to a caller who passes the control check
         const full = controlOk();

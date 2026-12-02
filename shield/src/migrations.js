@@ -44,4 +44,12 @@ CREATE TABLE sites (
 ALTER TABLE requests ADD COLUMN host TEXT;
 `,
   },
+  {
+    version: 4,
+    sql: `
+ALTER TABLE sites ADD COLUMN updated_at INTEGER;
+ALTER TABLE sites ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+UPDATE sites SET updated_at = created_at;
+`,
+  },
 ];

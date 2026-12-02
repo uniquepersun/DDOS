@@ -22,6 +22,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   const calmSeen = new Map(); // ip -> last time sampled as normal
   const surgeLabelled = new Set(); // ips already used as positive examples in the current surge
   let tickN = 0;
+  const released = new Map(); // ip -> time an operator released it (propagated to peers so an unblock is not undone by a sync)
   const recentBlocks = []; // block timestamps within one window (O(1) "several offenders at once" check)
   let learnBudget = 200;
   // time-of-day baseline: smoothed requests/s for each local hour, persisted so a restart does not forget what "normal at 3am" is
@@ -200,6 +201,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     if (!b) return false;
     blocks.delete(ip);
     if (reason === "manual") {
+      released.set(ip, now());
       // an operator releasing a block is a correction: teach the model this pattern was legitimate and forgive past strikes
       if (ml && b.vec) ml.learn(ip, b.vec, 0, "feedback");
       strikes.delete(ip);
@@ -215,6 +217,29 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     baselineSize: () => baseline.size,
     trackedIps: () => win.size,
     blocks: () => [...blocks.values()],
+    /** Active blocks and recent operator releases, for peer nodes. */
+    exportState: () => ({
+      blocks: [...blocks.values()].map(({ ip, rule, detail, createdAt, expiresAt, ttlMs, strikes }) => ({ ip, rule, detail, createdAt, expiresAt, ttlMs, strikes })),
+      released: Object.fromEntries([...released].filter(([, t]) => now() - t < 600000)),
+    }),
+    /** Adopts a peer's blocks and releases. Returns how many changed. Peer data never opens incidents or trains the model. */
+    importState({ blocks: remote = [], released: rel = {} }) {
+      let changed = 0;
+      for (const [ip, at] of Object.entries(rel)) {
+        if (at > (released.get(ip) ?? 0)) { released.set(ip, at); if (blocks.get(ip)?.createdAt <= at && unblock(ip, "synced")) changed++; /* <=: a block and its release can share a millisecond */ }
+      }
+      for (const b of remote) {
+        const t = now();
+        if (blocks.has(b.ip) || b.expiresAt <= t || allow.has(b.ip) || limitOnly(b.ip) || (released.get(b.ip) ?? 0) >= b.createdAt) continue;
+        const { lastInsertRowid } = qInsertBlock.run(b.ip, b.rule, b.detail, b.createdAt, b.expiresAt, b.ttlMs, b.strikes);
+        blocks.set(b.ip, { ...b, id: Number(lastInsertRowid), vec: null });
+        strikes.set(b.ip, { n: b.strikes, last: b.createdAt });
+        metrics.emit({ kind: "block", ip: b.ip, rule: b.rule, detail: `${b.detail} (from peer)`, ttlMs: b.ttlMs, strikes: b.strikes, geo: locate(b.ip) });
+        onBlock(b.ip, b.expiresAt - t);
+        changed++;
+      }
+      return changed;
+    },
     isBlocked: (ip) => blocks.has(ip),
     unblock,
     allowed: (ip) => allow.has(ip),
