@@ -3,7 +3,7 @@ import { createDetector } from "../shield/src/detector.js";
 import { createMetrics } from "../shield/src/metrics.js";
 import { openDb } from "../shield/src/db.js";
 
-const cfg = { limitOnly: [], maxTrackedIps: 100000, oddHourWarmTicks: 600, oddHourMinRps: 40, oddHourFactor: 5, regularMinReqs: 8, regularMinIps: 8, regularMaxCv: 0.3, strikeDecayMs: 600000, mlMinReqs: 15, mlThreshold: 0.8, windowMs: 5000, ipLimit: 20, softLimit: 8, blockTtlMs: 10000, maxBlockTtlMs: 40000, calmMs: 5000, globalRps: 1000 };
+const cfg = { fpWideIps: 20, surgePathLimit: 6, limitOnly: [], maxTrackedIps: 100000, oddHourWarmTicks: 600, oddHourMinRps: 40, oddHourFactor: 5, regularMinReqs: 8, regularMinIps: 8, regularMaxCv: 0.3, strikeDecayMs: 600000, mlMinReqs: 15, mlThreshold: 0.8, windowMs: 5000, ipLimit: 20, softLimit: 8, blockTtlMs: 10000, maxBlockTtlMs: 40000, calmMs: 5000, globalRps: 1000 };
 
 function setup() {
   const clock = { t: 1_000_000 };
@@ -390,4 +390,73 @@ test("limit-only hosts are throttled with 429-style verdicts but never blocked o
   expect(d.blocks().length).toBe(0);
   for (let i = 0; i < 40; i++) last = d.check(req("11.9.0.5"));
   expect(last.action).toBe("block"); // everyone else is still blocked
+});
+
+// ---- regression tests for the red-team report ----
+
+test("attack mode is not ended while requests are still being throttled", () => {
+  const { d, clock } = setup();
+  for (let r = 0; r < 3; r++) for (let i = 0; i < 21; i++) d.check(req(`4.4.4.${r}`)); // three blocks: under attack
+  expect(d.state.mode).toBe("under_attack");
+  for (let s = 0; s < 14; s++) { // a client sitting just above the soft limit for 14 s (calmMs is 5 s)
+    for (let k = 0; k < 3; k++) { clock.t += 333; d.check(req("9.9.9.9")); } // ~3/s: above the soft limit (8 per window), below the block limit (20)
+    d.tick();
+  }
+  expect(d.isBlocked("9.9.9.9")).toBe(false); // it is being throttled, not blocked
+  expect(d.state.mode).toBe("under_attack");
+  for (let s = 0; s < 8; s++) { clock.t += 1000; d.tick(); } // traffic stops: now it may recover
+  expect(d.state.mode).toBe("normal");
+});
+
+test("a confirmed surge page is rationed per client while under attack, other pages are not", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const d = createDetector({ cfg: { ...cfg, ipLimit: 1000, softLimit: 1000, subnetLimit: 1e9, fpMinReqs: 1e9, surgeMin: 60, surgeFactor: 6, surgePathLimit: 6 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now, protect: () => false });
+  for (let r = 0; r < 12; r++) for (let u = 0; u < 10; u++) { clock.t += 5; d.check({ ip: `21.${u}.0.1`, path: "/hot", ua: `u${u}` }); }
+  d.tick();
+  expect(d.state.mode).toBe("under_attack");
+  expect(d.state.surgePaths.map((s) => s.path)).toContain("/hot");
+  const verdicts = [];
+  for (let i = 0; i < 9; i++) { clock.t += 5; verdicts.push(d.check({ ip: "22.0.0.1", path: "/hot", ua: "x" })); }
+  expect(verdicts.filter((v) => v.action === "limit" && v.rule === "surge_limit").length).toBeGreaterThan(0);
+  expect(verdicts[0].action).toBe("allow"); // the first few are fine
+  expect(d.check({ ip: "22.0.0.2", path: "/quiet", ua: "x" }).action).toBe("allow"); // elsewhere on the site nothing changes
+});
+
+test("a very wide same-fingerprint botnet is caught even when every host stays under the per-host floor", () => {
+  const mk = () => {
+    const clock = { t: 1_000_000 };
+    const now = () => clock.t;
+    return { clock, d: createDetector({ cfg: { ...cfg, ipLimit: 1000, softLimit: 1000, subnetLimit: 1e9, fpMinIps: 6, fpMinReqs: 90, fpWideIps: 20, regularMinReqs: 1000, surgeMin: 1e9, mlMinReqs: 1000 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now, protect: () => false }) };
+  };
+  const hit = ({ clock, d }, hosts) => { for (let r = 0; r < 7; r++) for (let u = 0; u < hosts; u++) { clock.t += 3 + (u % 5); d.check({ ip: `23.${u >> 8}.${u & 255}.1`, path: "/", ua: "Bot/1", fp: "Bot|en|*|1" }); } };
+  const wide = mk(), narrow = mk();
+  hit(wide, 30); hit(narrow, 10); // 30 hosts x 7 requests vs 10 hosts x 7 requests
+  wide.d.tick(); narrow.d.tick();
+  expect(wide.d.blocks().filter((b) => b.rule === "botnet_profile").length).toBe(30);
+  expect(narrow.d.blocks().length).toBe(0); // a small group of light users is left alone
+});
+
+test("a /24 flood spread thin over many hosts is caught, including through IPv4-mapped IPv6 addresses", () => {
+  const mk = () => { const clock = { t: 1_000_000 }; const now = () => clock.t; return { clock, d: createDetector({ cfg: { ...cfg, ipLimit: 1000, softLimit: 1000, subnetLimit: 200, fpMinReqs: 1e9, regularMinReqs: 1000, surgeMin: 1e9, mlMinReqs: 1000 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now, protect: () => false }) }; };
+  const thin = mk(), mapped = mk();
+  for (let r = 0; r < 4; r++) for (let u = 1; u <= 60; u++) { thin.clock.t += 7; thin.d.check({ ip: `198.51.210.${u}`, path: "/p" + r, ua: "u" + u }); } // 60 hosts x 4 requests
+  for (let r = 0; r < 22; r++) for (let u = 1; u <= 10; u++) { mapped.clock.t += 7; mapped.d.check({ ip: `::ffff:198.51.200.${u}`, path: "/p" + (r % 5), ua: "u" + u }); }
+  thin.d.tick(); mapped.d.tick();
+  expect(thin.d.blocks().filter((b) => b.rule === "subnet_rate").length).toBe(60);
+  expect(mapped.d.blocks().filter((b) => b.rule === "subnet_rate").length).toBe(10);
+});
+
+test("only clearly low-rate clients are sampled as normal: a path-spraying client at high rate is never labelled calm", () => {
+  const clock = { t: 1_000_000 };
+  const now = () => clock.t;
+  const learned = [];
+  const ml = { score: () => 0.1, learn: (ip, v, label, source) => learned.push({ ip, label, source }), reload() {} };
+  const d = createDetector({ cfg: { ...cfg, ipLimit: 60, softLimit: 1000, mlMinReqs: 1000 }, metrics: createMetrics({ now }), db: openDb(":memory:"), now, ml, protect: () => false });
+  for (let i = 0; i < 50; i++) { clock.t += 80; d.check({ ip: "30.0.0.1", path: "/rand/" + i, ua: "spray" }); } // 50 unique paths in 4 s
+  for (let i = 0; i < 6; i++) { clock.t += 500; d.check({ ip: "30.0.0.2", path: "/p" + (i % 3), ua: "human" }); } // an ordinary visitor
+  for (let k = 0; k < 4; k++) d.tick();
+  const calm = learned.filter((l) => l.source === "calm").map((l) => l.ip);
+  expect(calm).toContain("30.0.0.2");
+  expect(calm).not.toContain("30.0.0.1");
 });

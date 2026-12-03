@@ -39,6 +39,7 @@ Hosting options and what they cost: [docs/hosting.md](docs/hosting.md) (Fly.io r
 ## Documentation
 - [Architecture](docs/architecture.md): prototype and reference cloud design, rule table, response ladder
 - [Threat model](docs/threat-model.md): each assumption, what is built, designed or out of scope, limitations
+- [Security review](docs/security-review.md): the red team findings and their status
 - [Evaluation](docs/evaluation.md): method, measured detection and recovery, known weaknesses
 - [Configuration](docs/configuration.md): every environment variable (generated from the code)
 - [Hosting the shield](docs/hosting.md) and [onboarding a site](docs/onboarding.md)

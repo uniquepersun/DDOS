@@ -23,6 +23,7 @@ export const config = {
   clientIpHeader: str("CLIENT_IP_HEADER", ""), // e.g. Fly-Client-IP: header carrying the real client address, honoured only from trusted peers
   trustPrivatePeers: str("TRUST_PRIVATE_PEERS", "0") === "1", // peers on private/loopback addresses are our own platform proxy (Fly, Caddy, a load balancer)
   allowPrivateOrigins: str("ALLOW_PRIVATE_ORIGINS", "0") === "1", // allow registered sites whose origin is on a private network (LAN demo only)
+  maxOpenConns: num("MAX_OPEN_CONNS", 20000), // total simultaneous connections before new ones are dropped (protects file descriptors and memory)
   maxBodyBytes: num("MAX_BODY_BYTES", 1048576), // largest request body buffered and forwarded (larger gets 413)
   maxResponseBytes: num("MAX_RESPONSE_BYTES", 10485760), // largest origin response buffered (larger gets 502; keep downloads/video off the protected host)
   originSecret: str("ORIGIN_SECRET", ""), // if set, sent to origins as header X-Shield-Secret so they can refuse traffic that bypasses the shield
@@ -41,6 +42,8 @@ export const config = {
     fpMinReqs: num("FP_MIN_REQS", 150), // total requests from the shared-profile group before it is blocked
     surgeMin: num("SURGE_MIN", 120), // requests per window to one path before it can count as a surge
     surgeFactor: num("SURGE_FACTOR", 6), // ...and this many times its learned baseline
+    fpWideIps: num("FP_WIDE_IPS", 20), // a same-fingerprint group this wide is judged on 5 requests per host instead of 10
+    surgePathLimit: num("SURGE_PATH_LIMIT", 6), // per-client requests to a confirmed surge page per window while under attack (429 above it)
     regularMinReqs: num("REGULAR_MIN_REQS", 8), // requests per host in the window before its timing is judged
     regularMinIps: num("REGULAR_MIN_IPS", 8), // hosts that must act metronomically on one page at once
     regularMaxCv: num("REGULAR_MAX_CV", 0.3), // gap variation below this = scripted

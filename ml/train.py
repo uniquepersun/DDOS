@@ -1,7 +1,7 @@
 """Offline retrain: reads labelled feature rows from the shield SQLite DB, fits logistic regression,
 writes data/model.json (shield hot-reloads it) and records a row in model_versions.
 Usage: uv run --project ml ml/train.py [db_path] [model_path]"""
-import json, math, sqlite3, sys, time
+import json, math, os, sqlite3, sys, time
 
 db_path = sys.argv[1] if len(sys.argv) > 1 else "data/shield.db"
 out_path = sys.argv[2] if len(sys.argv) > 2 else "data/model.json"
@@ -18,6 +18,7 @@ if pos < 5 or len(rows) - pos < 5:
 sig = lambda z: 1 / (1 + math.exp(-max(-30, min(30, z))))
 # Rule verdicts label mostly fast floods, so an unconstrained fit forgets slower repetitive bots. Pull the weights
 # toward the shield's hand-set prior (same order as PRIOR in shield/src/ml.js) so data refines it instead of replacing it.
+THRESHOLD = float(os.environ.get("ML_THRESHOLD", "0.8"))  # report precision/recall where the shield actually blocks
 PRIOR = [-7.0, 6.0, 3.0, 2.0, 1.0]
 LAMBDA = float(sys.argv[3]) if len(sys.argv) > 3 else 0.15
 w = list(PRIOR)
@@ -35,7 +36,7 @@ for _ in range(400):
 def evaluate(data):
     """Confusion-matrix metrics. NOTE: labels come from the shield's own rules and operator unblocks, so this measures how well the
     model reproduces/generalises those verdicts, not ground-truth attack detection."""
-    pred = [(sig(w[0] + sum(a * b for a, b in zip(w[1:], v))) > 0.5, bool(l)) for v, l in data]
+    pred = [(sig(w[0] + sum(a * b for a, b in zip(w[1:], v))) > THRESHOLD, bool(l)) for v, l in data]
     tp = sum(p and l for p, l in pred); fp = sum(p and not l for p, l in pred)
     fn = sum(l and not p for p, l in pred); tn = sum(not p and not l for p, l in pred)
     div = lambda a, b: a / b if b else None
@@ -47,6 +48,9 @@ ver = (con.execute("SELECT COALESCE(MAX(version),0) FROM model_versions").fetcho
 con.execute("INSERT INTO model_versions (version, trained_at, source, metrics, weights) VALUES (?,?,?,?,?)",
             (ver, int(time.time() * 1000), "python", json.dumps({"train": train_m, "held_out": held_m, "labels": "rule-derived (circular), see docs"}), json.dumps(w)))
 con.commit()
-json.dump({"version": ver, "weights": w}, open(out_path, "w"))
+tmp = out_path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump({"version": ver, "weights": w}, f)
+os.replace(tmp, out_path)  # atomic: the shield never reads a half-written model
 fmt = lambda x: "n/a" if x is None else f"{x:.3f}"
 print(f"model v{ver}: train n={train_m['n']} | held-out n={held_m['n']} accuracy {fmt(held_m['accuracy'])} precision {fmt(held_m['precision'])} recall {fmt(held_m['recall'])} false-positive rate {fmt(held_m['false_positive_rate'])}")

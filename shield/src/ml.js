@@ -5,6 +5,7 @@ import { entropy } from "./rules.js";
 // Starts from a hand-set prior, learns from rule verdicts as traffic flows, and hot-reloads
 // model.json when the offline trainer (ml/train.py) writes a new one.
 const PRIOR = [-7, 6, 3, 2, 1];
+const PULL = 0.01; // strength of the pull toward PRIOR per learning step
 const sigmoid = (z) => 1 / (1 + Math.exp(-z));
 
 /** Turns one IP's window into a feature vector in roughly [0,1]. */
@@ -30,8 +31,9 @@ export function createMl({ db, file = "data/model.json", lr = 0.05, now = () => 
     learn(ip, v, label, source = "rule") {
       const err = label - score(v);
       const clamp = (x) => Math.max(-10, Math.min(10, x)); // one bad stretch of labels cannot run the weights away
-      w[0] = clamp(w[0] + lr * err);
-      v.forEach((x, i) => (w[i + 1] = clamp(w[i + 1] + lr * err * x)));
+      // each step also pulls every weight a little toward the hand-set prior, so a long run of one-sided labels cannot drag the model far away
+      w[0] = clamp(w[0] + lr * err - PULL * (w[0] - PRIOR[0]));
+      v.forEach((x, i) => (w[i + 1] = clamp(w[i + 1] + lr * err * x - PULL * (w[i + 1] - PRIOR[i + 1]))));
       samples++;
       insert.run(now(), ip, JSON.stringify(v), label, source);
     },
@@ -40,11 +42,12 @@ export function createMl({ db, file = "data/model.json", lr = 0.05, now = () => 
       if (!existsSync(file)) return;
       const m = statSync(file).mtimeMs;
       if (m === mtime) return;
-      mtime = m;
       try {
         const j = JSON.parse(readFileSync(file, "utf8"));
-        if (Array.isArray(j.weights) && j.weights.length === PRIOR.length && j.weights.every(Number.isFinite)) [w, version] = [j.weights, j.version ?? version + 1];
-      } catch {} // half-written file: keep current weights, try again on the next change
+        if (!(Array.isArray(j.weights) && j.weights.length === PRIOR.length && j.weights.every(Number.isFinite))) return;
+        [w, version] = [j.weights, j.version ?? version + 1];
+        mtime = m; // remembered only after a good load: a half-written file is retried on the next call instead of being skipped for good
+      } catch {}
     },
     save: () => writeFileSync(file, JSON.stringify({ version, weights: w })),
     info: () => ({ version, samples, weights: w.map((x) => +x.toFixed(2)) }),

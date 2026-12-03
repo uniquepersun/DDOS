@@ -1,9 +1,23 @@
 import { expect, test } from "bun:test";
-import { subnetOf, topShare, entropy, ewma, periodicSpike, gapCv } from "../shield/src/rules.js";
+import { subnetOf, normalizeIp, isLoopback, compileAllowlist, topShare, entropy, ewma, periodicSpike, gapCv } from "../shield/src/rules.js";
 
-test("subnetOf groups IPv4 by /24", () => {
+test("subnetOf groups IPv4 by /24 and IPv6 by /64, and sees through IPv4-mapped spellings", () => {
   expect(subnetOf("203.0.113.7")).toBe("203.0.113.0/24");
-  expect(subnetOf("::1")).toBe("::1");
+  expect(subnetOf("::ffff:203.0.113.7")).toBe("203.0.113.0/24");
+  expect(subnetOf("0:0:0:0:0:ffff:203.0.113.200")).toBe("203.0.113.0/24");
+  expect(subnetOf("2001:db8:1:2::5")).toBe("2001:db8:1:2::/64");
+  expect(subnetOf("2001:DB8:1:2:aaaa:bbbb:cccc:dddd")).toBe("2001:db8:1:2::/64");
+  expect(subnetOf("not an ip")).toBe("not an ip");
+});
+
+test("loopback and allowlist checks cannot be dodged by an alternative spelling of the same address", () => {
+  for (const ip of ["127.0.0.1", "::1", "::ffff:127.0.0.1", "0:0:0:0:0:ffff:127.0.0.1", "127.5.5.5"]) expect(isLoopback(ip)).toBe(true);
+  for (const ip of ["128.0.0.1", "::2", "::ffff:128.0.0.1"]) expect(isLoopback(ip)).toBe(false);
+  expect(normalizeIp("::FFFF:1.2.3.4")).toBe("1.2.3.4");
+  const ok = compileAllowlist(["10.1.2.0/24", "1.2.3.4"]);
+  expect(ok("::ffff:10.1.2.9")).toBe(true);
+  expect(ok("::ffff:1.2.3.4")).toBe(true);
+  expect(ok("::ffff:10.1.3.9")).toBe(false);
 });
 
 test("topShare and entropy separate bots from browsing humans", () => {
@@ -35,4 +49,13 @@ test("gapCv separates scripted from human timing", () => {
   expect(gapCv([0, 400, 800, 1200, 1600])).toBeLessThan(0.01);
   expect(gapCv([0, 150, 1400, 1700, 3600, 3700])).toBeGreaterThan(0.6);
   expect(gapCv([0, 5])).toBe(Infinity);
+});
+
+test("periodicSpike needs repetition: a ramp up from idle or one lone spike is not a rhythm, three bursts are", () => {
+  const step = [...Array(60).fill(0), ...Array(60).fill(40)]; // traffic simply starts
+  const lone = Array(120).fill(2).map((x, i) => (i >= 50 && i < 55 ? 60 : x));
+  const rhythm = Array.from({ length: 120 }, (_, i) => (i % 20 < 4 ? 60 : 2)); // a burst every 20 s
+  expect(periodicSpike(step)).toBeNull();
+  expect(periodicSpike(lone)).toBeNull();
+  expect(periodicSpike(rhythm)?.lag).toBe(20);
 });

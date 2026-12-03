@@ -28,3 +28,25 @@ test.skipIf(!hasPython)("offline trainer produces a model the shield can load, a
   expect(ml.score([1.2, 0.95, 0.9, 0.6])).toBeGreaterThan(0.8);
   expect(ml.score([0.1, 0.4, 0.2, 0.1])).toBeLessThan(0.2);
 });
+
+import { existsSync, writeFileSync } from "node:fs";
+
+test("a half-written model file is retried on the next reload instead of being skipped for good", () => {
+  const dir = mkdtempSync(join(tmpdir(), "reload-"));
+  const file = join(dir, "model.json");
+  const ml = createMl({ db: openDb(":memory:"), file });
+  writeFileSync(file, '{"version": 5, "weights": [1, 2'); // partial write
+  ml.reload();
+  expect(ml.info().version).toBe(0);
+  writeFileSync(file, JSON.stringify({ version: 5, weights: [-1, 2, 3, 4, 5] })); // same size class, completed shortly after
+  ml.reload();
+  expect(ml.info().version).toBe(5);
+});
+
+test("poisoning the online model with thousands of 'calm' labels of an evasive pattern does not blind it to an obvious burst", () => {
+  const ml = createMl({ db: openDb(":memory:"), file: "/nonexistent" });
+  const burst = [1.2, 0.95, 0.9, 0.6], spray = [0.9, 0.1, 0.05, 0.5]; // an obvious single-URL burst vs a unique-path sprayer
+  expect(ml.score(burst)).toBeGreaterThan(0.8);
+  for (let i = 0; i < 20000; i++) ml.learn("x", spray, 0, "calm");
+  expect(ml.score(burst)).toBeGreaterThan(0.8); // without the pull toward the prior this fell to about 0.06
+});

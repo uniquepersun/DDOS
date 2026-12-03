@@ -193,7 +193,7 @@ test("X-Forwarded-For is ignored unless enabled, and only the right-most untrust
     const proxy = startProxy({ cfg, detector, metrics, writer: createRequestWriter(db), log: () => {} });
     return { port: proxy.port, stop() { proxy.stop(); backend.stop(true); } };
   };
-  const off = mk(0, { trustXff: false }), on = mk(0, { trustXff: true, trustedProxies: ["10.0.0.9"] });
+  const off = mk(0, { trustXff: false }), on = mk(0, { trustXff: true, trustedProxies: ["10.0.0.9", "127.0.0.1"] });
   try {
     const body = (o) => o.split("\r\n\r\n")[1];
     expect(body(await raw(off.port, "GET /a HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n"))).toBe("127.0.0.1");
@@ -234,7 +234,47 @@ test("shield health endpoint reports backend state without touching the backend 
     const out = await raw(s.port, "GET /__shield/healthz HTTP/1.1\r\nHost: x\r\n\r\n");
     expect(out).toContain("200");
     expect(out).toContain('"backendsUp":1');
+    s.backend.stop(true); // really down, so the background poll cannot flip the flag back
     s.proxy.upstreams[0].healthy = false;
     expect(await raw(s.port, "GET /__shield/healthz HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("503");
   } finally { s.stop(); }
 });
+
+test("X-Forwarded-For trust rules: untrusted peers cannot name a client when proxies are configured, CIDR proxies are skipped, loopback and junk are refused", async () => {
+  const mk2 = (extra) => {
+    const backend = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/healthz" ? new Response("ok") : new Response(r.headers.get("x-forwarded-for"))) });
+    const db = openDb(":memory:");
+    const metrics = createMetrics();
+    const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
+    const proxy = startProxy({ cfg: { ...config, proxyPort: 0, upstreams: [`127.0.0.1:${backend.port}`], ...extra }, detector, metrics, writer: createRequestWriter(db), log: () => {} });
+    return { port: proxy.port, stop() { proxy.stop(); backend.stop(true); } };
+  };
+  const strangers = mk2({ trustXff: true, trustedProxies: ["203.0.113.0/24"] }); // our proxies are elsewhere; this caller is 127.0.0.1
+  const behind = mk2({ trustXff: true, trustedProxies: ["127.0.0.1", "10.0.0.0/8"] });
+  const body = (o) => o.split("\r\n\r\n")[1];
+  try {
+    expect(body(await raw(strangers.port, "GET /a HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4\r\n\r\n"))).toBe("127.0.0.1"); // spoof attempt from an untrusted peer
+    expect(body(await raw(behind.port, "GET /b HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 1.2.3.4, 10.7.7.7\r\n\r\n"))).toBe("1.2.3.4"); // 10.7.7.7 matches the CIDR, so it is skipped
+    expect(body(await raw(behind.port, "GET /c HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n"))).toBe("127.0.0.1"); // peer fallback, not a spoofed loopback identity
+    expect(body(await raw(behind.port, "GET /d HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: ::ffff:127.0.0.1\r\n\r\n"))).toBe("127.0.0.1");
+    expect(body(await raw(behind.port, "GET /e HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: ::ffff:198.51.100.4\r\n\r\n"))).toBe("198.51.100.4"); // mapped spelling normalised
+  } finally { strangers.stop(); behind.stop(); }
+}, 20000);
+
+test("a global open-connection cap refuses new connections beyond it and releases slots when they close", async () => {
+  const backend = Bun.serve({ port: 0, fetch: () => new Response("ok") });
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db, protect: () => false });
+  const proxy = startProxy({ cfg: { ...config, proxyPort: 0, maxOpenConns: 3, upstreams: [`127.0.0.1:${backend.port}`] }, detector, metrics, writer: createRequestWriter(db), log: () => {} });
+  const idle = [];
+  try {
+    for (let i = 0; i < 3; i++) idle.push(await Bun.connect({ hostname: "127.0.0.1", port: proxy.port, socket: { data() {}, open() {}, close() {}, error() {} } }));
+    await Bun.sleep(100);
+    const refused = await raw(proxy.port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n"); // fourth connection: dropped, no response
+    expect(refused).toBe("");
+    idle.forEach((s) => s.end());
+    await Bun.sleep(200);
+    expect(await raw(proxy.port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")).toContain("200"); // slots came back
+  } finally { proxy.stop(); backend.stop(true); }
+}, 20000);

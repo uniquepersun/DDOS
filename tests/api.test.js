@@ -14,7 +14,7 @@ test("API survives hostile query strings and bodies", async () => {
   try {
     const big = await get("/api/series?n=300000000");
     expect((await big.json()).length).toBeLessThanOrEqual(180);
-    for (const q of ["abc", "-1", "", "1e9"]) expect((await get("/api/requests?limit=" + q)).status).toBe(200);
+    for (const q of ["abc", "-1", "", "1e9"]) expect((await get("/api/requests?limit=" + q, { headers: { "x-token": "" } })).status).toBe(200);
     expect((await get("/api/series?n=abc")).status).toBe(200);
     expect((await get("/api/unblock", { method: "POST", body: "notjson", headers: { "x-token": "" } })).status).toBe(400);
     expect((await get("/api/unblock", { method: "POST", body: '{"ip":5}', headers: { "x-token": "" } })).status).toBe(400);
@@ -65,4 +65,22 @@ test("dashboard streams are capped", async () => {
     expect(codes.filter((c) => c === 200).length).toBe(20);
     expect(codes.filter((c) => c === 503).length).toBe(2);
   } finally { ctl.forEach((c) => c.abort()); api.stop(); }
+});
+
+test("raw client logs and exact detector limits are for operators only; the TLS allow-check answers only for registered domains", async () => {
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const api = startApi({ cfg: { ...config, dashboardPort: 0, dashboardToken: "tok" }, db, metrics, detector, proxy: { upstreams: [], sites: null }, sites: { has: (h) => h === "a.test", list: () => [] }, log: () => {} });
+  const url = (p) => `http://127.0.0.1:${api.port}${p}`;
+  try {
+    expect((await fetch(url("/api/requests"))).status).toBe(403); // no control header
+    expect((await fetch(url("/api/requests"), { headers: { "x-token": "wrong" } })).status).toBe(403);
+    expect((await fetch(url("/api/requests"), { headers: { "x-token": "tok" } })).status).toBe(200);
+    const anon = await (await fetch(url("/api/info"))).json();
+    expect(anon.limits).toBeUndefined(); // thresholds are an attacker's map
+    expect((await (await fetch(url("/api/info"), { headers: { "x-token": "tok" } })).json()).limits).toBeDefined();
+    expect((await fetch(url("/api/allow?domain=a.test"))).status).toBe(200);
+    expect((await fetch(url("/api/allow?domain=other.test"))).status).toBe(404);
+  } finally { api.stop(); }
 });

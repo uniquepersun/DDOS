@@ -1,9 +1,25 @@
 // Pure helpers used by the detector. No state, easy to unit test.
 
-/** "203.0.113.7" -> "203.0.113.0/24". IPv6 / unknown shapes map to themselves. */
+/** "::ffff:1.2.3.4" and "0:0:0:0:0:ffff:1.2.3.4" are the same host as "1.2.3.4": one canonical spelling, so no rule or allowlist can be dodged by the other form. */
+export const normalizeIp = (ip = "") => ip.toLowerCase().replace(/^(0{1,4}:){5}ffff:|^::ffff:/, "");
+
+/** Eight 16-bit groups of an IPv6 address ("2001:db8::5" -> ["2001","db8","0","0","0","0","0","5"]), or null. */
+function groups6(ip) {
+  if (!/^[0-9a-f:]+$/.test(ip) || (ip.match(/::/g) ?? []).length > 1) return null;
+  const [head, tail] = ip.split("::");
+  const h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
+  const fill = ip.includes("::") ? 8 - h.length - t.length : 0;
+  const all = [...h, ...Array(Math.max(fill, 0)).fill("0"), ...t];
+  return all.length === 8 ? all.map((g) => g.replace(/^0+(?=.)/, "")) : null;
+}
+
+/** "203.0.113.7" -> "203.0.113.0/24"; IPv6 -> its /64 ("2001:db8:1:2::/64"); unknown shapes map to themselves. */
 export function subnetOf(ip) {
-  const m = /^(\d+\.\d+\.\d+)\.\d+$/.exec(ip);
-  return m ? `${m[1]}.0/24` : ip;
+  const n = normalizeIp(ip);
+  const m = /^(\d+\.\d+\.\d+)\.\d+$/.exec(n);
+  if (m) return `${m[1]}.0/24`;
+  const g = n.includes(":") ? groups6(n) : null;
+  return g ? `${g.slice(0, 4).join(":")}::/64` : n;
 }
 
 /** Share of requests that hit the single most popular path (1 = everything hits one URL). */
@@ -43,6 +59,11 @@ export function periodicSpike(series, { minLag = 4, maxLag = 60, minCorr = 0.6, 
   if (mean < 1) return null;
   const peak = Math.max(...series);
   if (peak < mean * minPeakRatio) return null;
+  // "periodic" needs repetition: count distinct bursts (rising edges through the half-way level). One step up from idle, or a single spike, is not a rhythm.
+  const level = mean + (peak - mean) / 2;
+  let bursts = 0;
+  for (let i = 0; i < n; i++) if (series[i] >= level && (i === 0 || series[i - 1] < level)) bursts++;
+  if (bursts < 3) return null;
   const centred = series.map((x) => x - mean);
   const denom = centred.reduce((a, b) => a + b * b, 0);
   if (denom === 0) return null;
@@ -66,7 +87,7 @@ export function gapCv(times) {
   return Math.sqrt(gaps.reduce((a, g) => a + (g - mean) ** 2, 0) / gaps.length) / mean;
 }
 
-export const isLoopback = (ip) => /^127\./.test(ip) || ip === "::1" || ip === "::ffff:127.0.0.1";
+export const isLoopback = (ip) => { const n = normalizeIp(ip); return /^127\./.test(n) || n === "::1" || n === "0:0:0:0:0:0:0:1"; };
 
 const ipv4ToInt = (ip) => ip.split(".").reduce((a, b) => ((a << 8) | Number(b)) >>> 0, 0);
 /** Allowlist entries are exact addresses or IPv4 CIDRs ("10.0.0.0/24"). */
@@ -93,7 +114,7 @@ export function compileAllowlist(list) {
     const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
     nets.push([ipv4ToInt(m[1]) & mask, mask]);
   }
-  return (ip) => exact.has(ip) || (nets.length > 0 && /^\d+\.\d+\.\d+\.\d+$/.test(ip) && nets.some(([net, mask]) => (ipv4ToInt(ip) & mask) >>> 0 === net));
+  return (raw) => { const ip = normalizeIp(raw); return exact.has(ip) || (nets.length > 0 && /^\d+\.\d+\.\d+\.\d+$/.test(ip) && nets.some(([net, mask]) => (ipv4ToInt(ip) & mask) >>> 0 === net)); };
 }
 
 /** Loopback, RFC1918, link-local, CGNAT or IPv6 unique-local/link-local: addresses that must never be a customer origin, and the only peers trusted without a token. */

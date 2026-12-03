@@ -70,7 +70,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     }
     for (const [net, s] of subnets) {
       if (s.total > cfg.subnetLimit && s.ips.length >= 3) {
-        for (const ip of s.ips) if (win.get(ip).times.length >= 5) block(ip, "subnet_rate", `${net}: ${s.total} requests from ${s.ips.length} hosts in window`, win.get(ip).times[0]);
+        for (const ip of s.ips) if (win.get(ip).times.length >= (s.ips.length >= 20 ? 2 : 5)) block(ip, "subnet_rate", `${net}: ${s.total} requests from ${s.ips.length} hosts in window`, win.get(ip).times[0]);
       }
     }
 
@@ -105,25 +105,31 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
         surgeAnnounced.delete(path);
         if (state.mode === "normal") {
           // only learn from calm traffic, and let the baseline climb at most 1.5x+5 per tick so a slow ramp cannot teach it a flood
+          baseline.delete(path); // re-inserting refreshes its place, so eviction drops the least recently seen path, not a busy one
           baseline.set(path, ewma(base || undefined, base ? Math.min(e.n, base * 1.5 + 5) : e.n));
           if (baseline.size > 2000) baseline.delete(baseline.keys().next().value); // unique-path spray must not grow memory forever
         }
       }
     }
 
-    // 2) many hosts with the same behavioural profile (user-agent) all hammering the same URL
+    // 2) many hosts with the same browser fingerprint all hammering (mostly) the same URL. A group of fpMinIps hosts needs 10 requests
+    //    each; a very wide group (fpWideIps hosts) is judged on 5 each, which is how a low-rate botnet hides under a per-host floor.
     const profiles = new Map();
     for (const [ip, w] of win) {
-      if (blocks.has(ip) || allow.has(ip) || w.times.length < 10) continue;
-      const p = profiles.get(w.fp ?? w.ua) ?? { total: 0, ips: [], paths: new Map() };
+      if (blocks.has(ip) || allow.has(ip) || w.times.length < 5) continue;
+      const key = w.fp ?? w.ua;
+      const p = profiles.get(key) ?? { total: 0, hosts: [], paths: new Map() };
       p.total += w.times.length;
-      p.ips.push(ip);
+      p.hosts.push({ ip, n: w.times.length });
       for (const [path, n] of pathCounts(w)) p.paths.set(path, (p.paths.get(path) ?? 0) + n);
-      profiles.set(w.fp ?? w.ua, p);
+      profiles.set(key, p);
     }
-    for (const [ua, p] of profiles) {
-      if (p.ips.length >= cfg.fpMinIps && p.total >= cfg.fpMinReqs && topShare(p.paths) >= 0.9) {
-        for (const ip of p.ips) block(ip, "botnet_profile", `${p.ips.length} hosts share browser fingerprint "${(ua.split("|")[0] || "(none)").slice(0, 40)}" and target one endpoint`, win.get(ip).times[0]);
+    for (const [fp, p] of profiles) {
+      const wide = p.hosts.length >= cfg.fpWideIps;
+      const group = wide ? p.hosts : p.hosts.filter((h) => h.n >= 10);
+      const total = group.reduce((a, h) => a + h.n, 0);
+      if (group.length >= cfg.fpMinIps && total >= cfg.fpMinReqs && topShare(p.paths) >= 0.8) { // 80 %: a bot that sprinkles 15 % decoy pages is still one profile
+        for (const h of group) block(h.ip, "botnet_profile", `${group.length} hosts share browser fingerprint "${(fp.split("|")[0] || "(none)").slice(0, 40)}" and target one endpoint`, win.get(h.ip).times[0]);
       }
     }
 
@@ -302,7 +308,15 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
           return block(ip, "ml_anomaly", `anomaly score ${mlScore.toFixed(2)} at ${w.times.length} requests/window`, w.times[0]) ? { action: "block", rule: "ml_anomaly", mlScore } : { action: "limit", rule: "ml_anomaly", mlScore };
         }
       }
-      if (state.mode === "under_attack" && w.times.length > cfg.softLimit) return { action: "limit", rule: "soft_limit", mlScore };
+      if (state.mode === "under_attack") {
+        // while an attack is being throttled it is not over: every limited request restarts the calm timer
+        if (w.times.length > cfg.softLimit) { state.lastTrigger = now(); return { action: "limit", rule: "soft_limit", mlScore }; }
+        // a confirmed surge page is rationed per client much harder than the rest of the site (catches many hosts each sending a few requests)
+        if (state.surgePaths.length && state.surgePaths.some((sp) => sp.path === path) && w.reqs.filter((x) => x === path).length > cfg.surgePathLimit) {
+          state.lastTrigger = now();
+          return { action: "limit", rule: "surge_limit", mlScore };
+        }
+      }
       return { action: "allow", mlScore };
     },
 
@@ -327,7 +341,7 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
             if (budget <= 0) break;
             if (w.times.length < 5 || blocks.has(ip) || t - (calmSeen.get(ip) ?? 0) < 60000) continue;
             const v = features(w.times, w.reqs, cfg);
-            if (ml.score(v) >= 0.3) continue; // anything the model already finds suspicious is not "normal"
+            if (v[0] > 0.25 || ml.score(v) >= 0.3) continue; // only clearly low-rate clients are "normal" (a 50-request/5s sprayer scores low but is not calm); anything the model already finds suspicious is not either
             calmSeen.set(ip, t);
             budget--;
             ml.learn(ip, v, 0, "calm");

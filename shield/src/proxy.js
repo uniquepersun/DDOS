@@ -1,7 +1,7 @@
 import { isIP } from "node:net";
 import { config } from "./config.js";
 import { createSites } from "./sites.js";
-import { compileAllowlist, isPrivateIp } from "./rules.js";
+import { compileAllowlist, isPrivateIp, isLoopback, normalizeIp } from "./rules.js";
 
 const REASONS = { 200: "OK", 400: "Bad Request", 403: "Forbidden", 405: "Method Not Allowed", 501: "Not Implemented", 413: "Payload Too Large", 404: "Not Found", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 502: "Bad Gateway", 503: "Service Unavailable" };
 const enc = new TextEncoder();
@@ -14,6 +14,7 @@ const dec = new TextDecoder("latin1");
 const MAX_HEAD = 16 * 1024;
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const HOP_BY_HOP = ["host", "connection", "content-length", "transfer-encoding", "te", "upgrade", "keep-alive", "proxy-connection", "trailer"];
+const CORE_HEADERS = ["accept", "accept-language", "accept-encoding", "connection", "cache-control", "upgrade-insecure-requests", "sec-fetch-mode", "referer", "cookie", "dnt"];
 const MAX_FIELD = 256; // path / user-agent kept in state and logs
 const CACHE_TTL_MS = 5000;
 const STALE_MS = 60000;
@@ -25,6 +26,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
   const inflight = new Map(); // cache key -> pending upstream promise
   let active = 0; // upstream calls in flight
   const conns = new Map(); // peer ip -> open connection count
+  let openTotal = 0; // all open connections
   const trustedList = compileAllowlist(cfg.trustedProxies);
   /** Peers that are our own platform proxy (Fly, Caddy, a load balancer): never judged as clients, and allowed to name the real client. */
   const isTrusted = (peer) => trustedList(peer) || (cfg.trustPrivatePeers && isPrivateIp(peer));
@@ -101,16 +103,22 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
     return { method, target, headers };
   }
 
-  /** Source address to judge: a platform header (e.g. Fly-Client-IP) from a trusted peer, else X-Forwarded-For when enabled
-   *  (right-most hop not added by our own proxies), else the TCP peer. Client-controlled values are only ever honoured when explicitly trusted. */
+  /** Source address to judge: a platform header (e.g. Fly-Client-IP) from a trusted peer, else X-Forwarded-For when enabled,
+   *  else the TCP peer. When TRUSTED_PROXIES is set only those peers may name a client at all; the hop chosen is the right-most one
+   *  not added by our own proxies (CIDRs allowed); a loopback or invalid value is never accepted from a header. */
   function clientIp(peerIp, headers) {
-    const named = cfg.clientIpHeader && isTrusted(peerIp) ? (headers[cfg.clientIpHeader.toLowerCase()] ?? "").trim() : "";
-    if (named && isIP(named)) return named;
+    const peer = normalizeIp(peerIp);
+    const named = cfg.clientIpHeader && isTrusted(peer) ? normalizeIp((headers[cfg.clientIpHeader.toLowerCase()] ?? "").trim()) : "";
+    if (named && isIP(named) && !isLoopback(named)) return named;
     const xff = headers["x-forwarded-for"];
-    if (!cfg.trustXff || !xff) return peerIp;
-    const hops = xff.split(",").map((x) => x.trim());
-    for (let i = hops.length - 1; i >= 0; i--) if (!cfg.trustedProxies.includes(hops[i])) return isIP(hops[i]) ? hops[i] : peerIp;
-    return peerIp;
+    if (!cfg.trustXff || !xff) return peer;
+    if (cfg.trustedProxies.length && !isTrusted(peer)) return peer; // a direct caller cannot claim to be someone else when we know who our proxies are
+    const hops = xff.split(",").map((x) => normalizeIp(x.trim()));
+    for (let i = hops.length - 1; i >= 0; i--) {
+      if (trustedList(hops[i])) continue; // that hop is one of ours: keep looking leftwards
+      return isIP(hops[i]) && !isLoopback(hops[i]) ? hops[i] : peer;
+    }
+    return peer;
   }
 
   async function handle(socket, peerIp, req, body) {
@@ -127,8 +135,9 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
     const path = target.split("?")[0].slice(0, MAX_FIELD);
     const ua = (headers["user-agent"] ?? "").slice(0, MAX_FIELD);
     // browser fingerprint: real browsers of one version send the same UA, language, accept and header-name set; a script rarely copies all four
-    const fp = `${ua}|${(headers["accept-language"] ?? "").slice(0, 32)}|${(headers.accept ?? "").slice(0, 64)}|${Object.keys(headers).length}`;
-    const verdict = detector.check({ ip, path: `${host}${path}`, ua, fp, method, headers }); // path is per site: two sites' "/" must not share a baseline
+    const core = CORE_HEADERS.map((h) => (headers[h] === undefined ? "0" : "1")).join(""); // which common browser headers are present; an extra junk header cannot split a botnet into new profiles
+    const fp = `${ua}|${(headers["accept-language"] ?? "").slice(0, 32)}|${(headers.accept ?? "").slice(0, 64)}|${core}`;
+    const verdict = detector.check({ ip, path: `${sites.resolve(host) ? host : "(unknown)"}${path}`, ua, fp, method, headers }); // path is per site: two sites' "/" must not share a baseline
     const done = (status, extra = {}) => {
       const latency = performance.now() - t0;
       const blocked = verdict.action === "block" || verdict.action === "limit";
@@ -238,11 +247,16 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
     socket: {
       open(socket) {
         const ip = socket.remoteAddress;
+        if (openTotal >= cfg.maxOpenConns) { // out of room: refuse before allocating anything
+          metrics.recordBlockedConn();
+          return socket.terminate();
+        }
         // blocked peers are dropped before any bytes are read (cheapest possible rejection)
         if (detector.isBlocked(ip)) {
           metrics.recordBlockedConn();
           return socket.terminate();
         }
+        openTotal++; // counted only once close() will release it (data.counted below)
         const n = (conns.get(ip) ?? 0) + 1;
         conns.set(ip, n);
         socket.data = { ip, counted: true, handled: true, timer: null }; // so close() always releases this slot
@@ -305,6 +319,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
       close(socket) {
         const st = socket.data;
         if (!st?.counted) return;
+        openTotal--;
         clearTimeout(st.timer);
         const n = (conns.get(st.ip) ?? 1) - 1;
         if (n <= 0) conns.delete(st.ip);

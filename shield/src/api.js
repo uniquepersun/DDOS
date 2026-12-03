@@ -100,20 +100,23 @@ export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.site
     async fetch(req, srv) {
       const url = new URL(req.url);
       const p = url.pathname;
+      const peer = srv.requestIP(req)?.address ?? "";
+      const given = req.headers.get("x-token");
+      // control: the custom header (a cross-site form cannot send it) plus either the configured token or a private-network caller
+      const controlOk = () => given !== null && (cfg.dashboardToken ? (given.length === cfg.dashboardToken.length && timingSafeEqual(Buffer.from(given), Buffer.from(cfg.dashboardToken))) : isPrivateIp(peer));
+      // reading the dashboard data: private/loopback callers, or anyone with the token. A dashboard port reachable from the internet no longer leaks client addresses.
+      const readOk = () => isPrivateIp(peer) || (cfg.dashboardToken !== "" && given !== null && given.length === cfg.dashboardToken.length && timingSafeEqual(Buffer.from(given), Buffer.from(cfg.dashboardToken)));
+      if (req.method === "GET" && p.startsWith("/api/") && p !== "/api/allow" && !readOk()) return json({ error: "forbidden" }, { status: 403 });
       if (p === "/api/stats") return json(snapshot());
       if (p === "/api/series") return json(metrics.seriesLast(clampInt(url.searchParams.get("n"), 120, 1, 180)));
       if (p === "/api/stream") return stream(req);
       if (p === "/api/blocks") return json({ active: detector.blocks().map(({ vec, ...b }) => ({ ...b, geo: locate(b.ip) })), history: q.blocks.all() });
       if (p === "/api/incidents") return json(q.incidents.all());
-      if (p === "/api/requests") return json(q.requests.all(clampInt(url.searchParams.get("limit"), 100, 1, 500)));
+      if (p === "/api/requests") return controlOk() ? json(q.requests.all(clampInt(url.searchParams.get("limit"), 100, 1, 500))) : json({ error: "forbidden" }, { status: 403 }); // raw client log: control access only
       if (p === "/api/info") {
         const host = req.headers.get("host")?.split(":")[0] ?? "localhost";
-        return json({ host, proxyPort: cfg.proxyPort, dashboardPort: cfg.dashboardPort, server: cfg.serverLocation, trustXff: cfg.trustXff, limits: cfg.detector });
+        return json({ host, proxyPort: cfg.proxyPort, dashboardPort: cfg.dashboardPort, server: cfg.serverLocation, trustXff: cfg.trustXff, ...(controlOk() ? { limits: cfg.detector } : {}) }); // exact thresholds only for operators
       }
-      const controlOk = () => {
-        const given = req.headers.get("x-token");
-        return given !== null && (cfg.dashboardToken ? (given.length === cfg.dashboardToken.length && timingSafeEqual(Buffer.from(given), Buffer.from(cfg.dashboardToken))) : isPrivateIp(srv.requestIP(req)?.address));
-      };
       if (req.method !== "GET" && req.method !== "HEAD" && p.startsWith("/api/")) {
         // control endpoints: token when DASHBOARD_TOKEN is set, otherwise private/loopback addresses only
         // a custom header makes a cross-site form/no-cors request impossible (it would need a CORS preflight we never grant)
@@ -121,7 +124,7 @@ export function startApi({ cfg, db, metrics, detector, proxy, sites = proxy.site
         if (!ok) return json({ error: "forbidden" }, { status: 403 });
       }
       // Caddy on-demand TLS asks here before it requests a certificate, so only registered domains can trigger issuance
-      if (p === "/api/allow") return new Response(null, { status: sites?.has(url.searchParams.get("domain") ?? "") ? 200 : 404 });
+      if (p === "/api/allow") return new Response(null, { status: (isPrivateIp(peer) || readOk()) && sites?.has(url.searchParams.get("domain") ?? "") ? 200 : 404 }); // answers only to the TLS helper next to us, not to the internet
       if (p === "/api/sync") return peers && controlOk() ? json(peers.payload()) : json({ error: "forbidden" }, { status: 403 }); // peers only: it carries origins
       if (p === "/api/sites" && req.method === "GET") {
         // origins are the secret a protection service keeps: show them only to a caller who passes the control check
