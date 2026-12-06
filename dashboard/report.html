@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Incident report · DDoS shield</title><link rel="stylesheet" href="style.css">
+<style>
+ body{max-width:1100px;margin:auto;padding:20px 16px 60px}.top{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
+ h1{color:var(--acc);margin:0}a.btn{text-decoration:none;display:inline-block}.k{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:18px 0}
+ .k div{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px}.k b{display:block;font-size:24px}.k span{color:var(--mut);font-size:12px}
+ section{margin:22px 0}svg{width:100%;height:auto;display:block}details{border:1px solid var(--line);border-radius:12px;padding:8px 14px;margin:8px 0;background:var(--card)}
+ summary{cursor:pointer}.tag{display:inline-block;background:#222;border-radius:99px;padding:1px 9px;margin:0 4px 0 0;font-size:12px}.open{color:var(--warn)}
+ .mut{color:var(--mut)}@media print{body{background:#fff;color:#000}.btn,.top a{display:none}.k div,details{background:#fff;border-color:#bbb}details{break-inside:avoid}}
+</style></head>
+<body>
+<div class="top"><h1>Incident report</h1><span>
+ <a class="btn" href="/">← Dashboard</a> <a class="btn" href="/api/report.csv" id="csv">Download CSV</a> <button class="btn" id="json">Download JSON</button> <button class="btn" id="print">Print / save as PDF</button></span></div>
+<p class="mut" id="meta">loading…</p>
+<div class="k" id="kpis"></div>
+<section><h2 class="mut">Traffic per minute</h2><div id="chart"></div><p class="mut" id="chartNote"></p></section>
+<section><h2 class="mut">Blocks by rule</h2><table id="rules"></table></section>
+<section><h2 class="mut">Every incident</h2><div id="incidents"></div></section>
+<script src="report.js" type="module"></script>
+</body></html>

@@ -12,6 +12,7 @@ Every tunable is an environment variable read once in `shield/src/config.js`. Th
 | `MODEL_PATH` | `data/model.json` | ML weights; hot-reloaded when ml/train.py rewrites it |
 | `DASHBOARD_TOKEN` | `(empty)` | if set, unblock/reset need header x-token |
 | `RETENTION_HOURS` | `24` | how long request/feature rows are kept |
+| `REPORT_RETENTION_DAYS` | `30` | how long incidents and their blocks are kept for the report page (request rows follow RETENTION_HOURS) |
 | `GEO_DB` | `(empty)` | geolocation database built by scripts/geo-download.js (e.g. data/geo/geo.bin); empty = fake demo cities. Costs ~100 MB RAM |
 | `DB_PATH` | `data/shield.db` | SQLite file |
 | `LOG_DIR` | `data/logs` | JSON-lines logs with size rotation |
@@ -23,6 +24,13 @@ Every tunable is an environment variable read once in `shield/src/config.js`. Th
 | `MAX_BODY_BYTES` | `1048576` | largest request body buffered and forwarded (larger gets 413) |
 | `MAX_RESPONSE_BYTES` | `10485760` | largest origin response buffered (larger gets 502; keep downloads/video off the protected host) |
 | `ORIGIN_SECRET` | `(empty)` | if set, sent to origins as header X-Shield-Secret so they can refuse traffic that bypasses the shield |
+| `ALERT_WEBHOOK_URL` | `(empty)` | Slack / Discord / any JSON webhook that receives attack-started, attack-ended and anomaly messages (a secret: set it with `fly secrets set`) |
+| `ALERT_NAME` | `str("SERVER_CITY", "Bengaluru` | label in the alert text; set it when several shields report to one channel |
+| `BUDGET_EGRESS_GB` | `0` | 0 = off. Monthly outbound data cap: at the cap the shield answers 503 and stops its own Fly machine (Fly has no spending limit of its own) |
+| `FLY_API_TOKEN` | `(empty)` | lets the budget guard stop this machine: `fly tokens create deploy -a <app>`, set as a secret |
+| `FLY_APP_NAME` | `(empty)` | set by Fly on every machine |
+| `FLY_MACHINE_ID` | `(empty)` | set by Fly on every machine |
+| `PUBLIC_HOST` | `process.env.FLY_APP_NAME ? `${process.env.FLY_APP_NAME}.fly.dev` : "` | the shield's public hostname, shown in the dashboard for DNS instructions (derived on Fly) |
 | `PEERS` | `(empty)` | other shield nodes' dashboard/API URLs (http://node-b:8000); sites and blocks are shared with them |
 | `PEER_SYNC_MS` | `3000` | how often to pull from peers |
 | `ORIGIN_TIMEOUT_MS` | `10000` | give up on a slow origin after this |

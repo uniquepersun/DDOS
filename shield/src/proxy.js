@@ -14,13 +14,17 @@ const dec = new TextDecoder("latin1");
 const MAX_HEAD = 16 * 1024;
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const HOP_BY_HOP = ["host", "connection", "content-length", "transfer-encoding", "te", "upgrade", "keep-alive", "proxy-connection", "trailer"];
+// response headers the shield must not copy: hop-by-hop ones, and framing it recomputes itself (fetch already decompressed the body)
+const DROP_RESPONSE = new Set(["connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authenticate", "content-encoding", "content-length", "alt-svc", "set-cookie", "x-shield"]);
+// client-supplied identity headers an origin might trust: the shield states the client address itself
+const DROP_REQUEST = ["forwarded","true-client-ip", "cf-connecting-ip", "x-client-ip", "x-shield-secret"];
 const CORE_HEADERS = ["accept", "accept-language", "accept-encoding", "connection", "cache-control", "upgrade-insecure-requests", "sec-fetch-mode", "referer", "cookie", "dnt"];
 const MAX_FIELD = 256; // path / user-agent kept in state and logs
 const CACHE_TTL_MS = 5000;
 const STALE_MS = 60000;
 
 /** Raw-TCP HTTP reverse proxy: parse -> detector verdict -> load-balanced upstream (or cache) -> respond. */
-export function startProxy({ cfg = config, detector, metrics, writer, log, sites: sharedSites }) {
+export function startProxy({ cfg = config, detector, metrics, writer, log, sites: sharedSites, budget = null, policy = null }) {
   const sites = sharedSites ?? createSites({ cfg, log }); // multi-site registry; without one, only the default UPSTREAMS exist
   const cache = new Map(); // "host + target" -> response (a cache entry is never shared across sites)
   const inflight = new Map(); // cache key -> pending upstream promise
@@ -66,7 +70,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
         });
         const data = await readCapped(res);
         if (!data) return { tooBig: true };
-        return { status: res.status, headers: res.headers, body: data };
+        return { status: res.status, headers: res.headers, body: data, origin: u.base };
       } catch (err) {
         // only a refused/reset connection says the backend is down; a slow answer or a bad request must not take it out of rotation
         if (/refused|reset|closed|unreachable|ECONN|EHOST/i.test(`${err?.code} ${err?.message}`) && err?.name !== "TimeoutError") u.healthy = false;
@@ -81,6 +85,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
     const h = { ...headers, "content-length": headers["content-length"] ?? String(body.length), connection: "close", "x-shield": "1" };
     let head = `HTTP/1.1 ${status} ${REASONS[status] ?? "OK"}\r\n`;
     for (const [k, v] of Object.entries(h)) for (const x of [v].flat()) head += `${k}: ${String(x).replace(/[\r\n]/g, " ")}\r\n`;
+    budget?.add(head.length + 2 + body.length);
     socket.write(enc.encode(head + "\r\n"));
     if (body.length) socket.write(body);
     socket.end();
@@ -130,6 +135,7 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
       const ok = up > 0 || all.length === 0; // a fresh multi-site shield with no sites yet is healthy; one site's origin being down is not the shield's failure
       return send(socket, ok ? 200 : 503, { "content-type": "application/json" }, enc.encode(JSON.stringify({ status: ok ? "ok" : "no healthy backend", mode: detector.state.mode, backendsUp: up })));
     }
+    if (budget?.paused) return sendText(socket, 503, "Paused: the monthly traffic budget is used up\n", { "retry-after": "3600" }); // before any detection work: as cheap as possible
     const ip = clientIp(peerIp, headers);
     const host = sites.normalizeHost(headers.host);
     const path = target.split("?")[0].slice(0, MAX_FIELD);
@@ -137,7 +143,13 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
     // browser fingerprint: real browsers of one version send the same UA, language, accept and header-name set; a script rarely copies all four
     const core = CORE_HEADERS.map((h) => (headers[h] === undefined ? "0" : "1")).join(""); // which common browser headers are present; an extra junk header cannot split a botnet into new profiles
     const fp = `${ua}|${(headers["accept-language"] ?? "").slice(0, 32)}|${(headers.accept ?? "").slice(0, 64)}|${core}`;
-    const verdict = detector.check({ ip, path: `${sites.resolve(host) ? host : "(unknown)"}${path}`, ua, fp, method, headers }); // path is per site: two sites' "/" must not share a baseline
+    let verdict = detector.check({ ip, path: `${sites.resolve(host) ? host : "(unknown)"}${path}`, ua, fp, method, headers }); // path is per site: two sites' "/" must not share a baseline
+    // operator rules apply to everyone who is not trusted; they run after detection so a scanner hammering a blocked path is still rate-limited
+    if (policy && verdict.action === "allow" && !detector.allowed(ip)) {
+      const byPath = policy.matchPath(path);
+      const byCountry = byPath ? null : policy.matchCountry(ip);
+      if (byPath || byCountry) verdict = { action: "block", rule: byPath ? "path_rule" : "country_rule" };
+    }
     const done = (status, extra = {}) => {
       const latency = performance.now() - t0;
       const blocked = verdict.action === "block" || verdict.action === "limit";
@@ -184,9 +196,9 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
       return done(hit.status, { cached: true });
     }
 
-    const fwdHeaders = { ...headers, "x-forwarded-for": ip, "x-forwarded-host": host };
+    const fwdHeaders = { ...headers, "x-forwarded-for": ip, "x-real-ip": ip, "x-forwarded-host": host };
     for (const h of HOP_BY_HOP) delete fwdHeaders[h];
-    delete fwdHeaders["x-shield-secret"]; // never let a client forge or read our origin credential
+    for (const h of DROP_REQUEST) delete fwdHeaders[h]; // a client must not forge its identity or our origin credential
     if (cfg.originSecret) fwdHeaders["x-shield-secret"] = cfg.originSecret; // the origin rejects requests without it: traffic that bypasses the shield is refused
     // identical cacheable GETs in flight share one upstream call; total in-flight upstream calls are capped so a flood of cache misses cannot pile onto the backend
     const call = () => forward(site, method, target, fwdHeaders, body);
@@ -213,9 +225,13 @@ export function startProxy({ cfg = config, detector, metrics, writer, log, sites
       sendText(socket, 502, "All backends unavailable\n");
       return done(502);
     }
+    // everything the origin sent (CSP, HSTS, CORS, ETag, Content-Disposition ...) reaches the visitor: dropping them would break and weaken the protected site
     const outHeaders = {};
-    for (const k of ["content-type", "x-served-by", "location", "cache-control"]) if (res.headers.get(k)) outHeaders[k] = res.headers.get(k);
+    for (const [k, v] of res.headers) if (!DROP_RESPONSE.has(k)) outHeaders[k] = v;
     if (method === "HEAD" && res.headers.get("content-length")) outHeaders["content-length"] = res.headers.get("content-length");
+    // a redirect to the origin's own address would send the visitor around the shield: point it at the public name (scheme-relative keeps http/https as the visitor used it)
+    const loc = outHeaders.location;
+    if (loc && sites.has(host) && res.origin && (loc === res.origin || loc.startsWith(res.origin + "/") || loc.startsWith(res.origin + "?"))) outHeaders.location = `//${host}${loc.slice(res.origin.length)}`;
     const cookies = res.headers.getSetCookie();
     if (cookies.length) outHeaders["set-cookie"] = cookies;
     const vary = (res.headers.get("vary") ?? "").trim().toLowerCase();

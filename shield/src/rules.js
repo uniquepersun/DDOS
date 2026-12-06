@@ -112,7 +112,7 @@ export function compileAllowlist(list) {
     if (!m) { exact.add(e); continue; }
     const bits = Math.min(32, Number(m[2]));
     const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
-    nets.push([ipv4ToInt(m[1]) & mask, mask]);
+    nets.push([(ipv4ToInt(m[1]) & mask) >>> 0, mask]); // unsigned, like the comparison below: a signed network never matched any address from 128.0.0.0 up
   }
   return (raw) => { const ip = normalizeIp(raw); return exact.has(ip) || (nets.length > 0 && /^\d+\.\d+\.\d+\.\d+$/.test(ip) && nets.some(([net, mask]) => (ipv4ToInt(ip) & mask) >>> 0 === net)); };
 }

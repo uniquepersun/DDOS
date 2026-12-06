@@ -34,7 +34,7 @@ The shield can front any number of websites: register a domain and its origin, p
 bun scripts/site.js add www.example.com https://origin.example.com
 bun scripts/site.js check www.example.com
 ```
-Hosting options and what they cost: [docs/hosting.md](docs/hosting.md) (Fly.io recommended, a VPS with Docker Compose also works, Vercel does not fit). Step-by-step onboarding and the compatibility limits: [docs/onboarding.md](docs/onboarding.md). Deploy files: `Dockerfile`, `fly.toml`, `docker-compose.yml`, `Caddyfile`.
+**Trying it on a Vercel, Cloudflare or own-server site (no DNS change needed): [docs/protect-your-site.md](docs/protect-your-site.md).** Hosting options and what they cost: [docs/hosting.md](docs/hosting.md) (Fly.io recommended, one command: `scripts/fly-deploy.sh <app-name>`, a VPS with Docker Compose also works, Vercel does not fit). Step-by-step onboarding and the compatibility limits: [docs/onboarding.md](docs/onboarding.md). Deploy files: `Dockerfile`, `fly.toml`, `docker-compose.yml`, `Caddyfile`.
 
 ## Documentation
 - [Architecture](docs/architecture.md): prototype and reference cloud design, rule table, response ladder
@@ -42,6 +42,8 @@ Hosting options and what they cost: [docs/hosting.md](docs/hosting.md) (Fly.io r
 - [Security review](docs/security-review.md): the red team findings and their status
 - [Evaluation](docs/evaluation.md): method, measured detection and recovery, known weaknesses
 - [Configuration](docs/configuration.md): every environment variable (generated from the code)
+- [Protect your site](docs/protect-your-site.md): the guide for a site owner (Vercel, Cloudflare, own server), alerts
+- [Operating the shield](docs/operations.md): status, manual block, trusted addresses, path and country rules, incident reports
 - [Hosting the shield](docs/hosting.md) and [onboarding a site](docs/onboarding.md)
 - [Deployment on a Raspberry Pi](docs/deploy.md): systemd units, nftables, backend lockdown, high availability
 - [Problem statement](docs/problem-statement.md)
@@ -65,4 +67,4 @@ An online logistic model scores each source from four request-pattern features. 
 `shield/src` proxy, detector, rules, ML scorer, API, firewall, database · `dashboard` live UI · `backend` demo site · `ml` offline trainer · `deploy` systemd units · `scripts` report and docs generators · `tests` unit, edge-case and end-to-end tests.
 
 ## Limitations
-Host-level protection cannot stop a flood that saturates the network link (that needs upstream scrubbing or a CDN). State is per node, so two shields do not share blocks. IPv4 only for range logic. Results so far come from simulated traffic on one machine. See the [threat model](docs/threat-model.md).
+Host-level protection cannot stop a flood that saturates the network link (that needs upstream scrubbing or a CDN). Two nodes share sites and blocks, but per-client counters and learned baselines stay per node. Results so far come from simulated traffic on one machine. See the [threat model](docs/threat-model.md).

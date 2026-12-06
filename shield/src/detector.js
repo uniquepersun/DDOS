@@ -1,6 +1,7 @@
 import { locate } from "./geo.js";
 import { features } from "./ml.js";
-import { subnetOf, topShare, ewma, periodicSpike, gapCv, compileAllowlist, isLoopback } from "./rules.js";
+import { isIP } from "node:net";
+import { normalizeIp, subnetOf, topShare, ewma, periodicSpike, gapCv, compileAllowlist, isLoopback } from "./rules.js";
 
 /**
  * Detection engine. `check()` is called for every request and returns a verdict; `tick()` runs once a
@@ -15,7 +16,8 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
   // never judge or block: the allowlist (IPs or IPv4 CIDRs) and our own loopback address (blocking it would cut off the proxy itself)
   const listed = compileAllowlist(allowlist);
   const limitOnly = compileAllowlist(cfg.limitOnly); // trusted-but-not-immune hosts (e.g. internal services): throttled, never blocked
-  const allow = { has: (ip) => protect(ip) || listed(ip) };
+  let trustedList = [], trustedMatch = () => false; // addresses an operator trusted at runtime (persisted)
+  const allow = { has: (ip) => protect(ip) || listed(ip) || trustedMatch(ip) };
   const baseline = new Map(); // path -> EWMA of requests per window in normal times
   const state = { mode: "normal", incident: null, lastTrigger: 0, surgePaths: [], periodic: null };
   const surgeAnnounced = new Set();
@@ -218,8 +220,51 @@ export function createDetector({ cfg, metrics, db, now = () => Date.now(), onBlo
     return true;
   }
 
+  // ---- operator controls: a manual block never opens an incident, trains the model or flips attack mode; manual blocks and trusted addresses survive a restart
+  const qSaveTrusted = db.query("INSERT INTO settings (key, value, updated_at) VALUES ('trusted', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at");
+  function setTrusted(list) { trustedList = list; trustedMatch = compileAllowlist(list); qSaveTrusted.run(JSON.stringify(list), now()); }
+  try { const r = db.query("SELECT value FROM settings WHERE key = 'trusted'").get(); if (r) { trustedList = JSON.parse(r.value); trustedMatch = compileAllowlist(trustedList); } } catch {}
+  for (const r of db.query("SELECT id, ip, detail, created_at, expires_at, ttl_ms FROM blocks WHERE rule = 'manual' AND released_at IS NULL AND expires_at > ?").all(now())) {
+    blocks.set(r.ip, { id: r.id, ip: r.ip, rule: "manual", detail: r.detail, createdAt: r.created_at, expiresAt: r.expires_at, ttlMs: r.ttl_ms, strikes: 1, vec: null });
+    onBlock(r.ip, r.expires_at - now());
+  }
+
+  /** Operator block of one address for `minutes` (1 minute to 7 days). Throws a readable message for anything that should not be blocked. */
+  function manualBlock(raw, minutes = 60, note = "") {
+    const ip = normalizeIp(String(raw ?? "").trim());
+    if (!isIP(ip)) throw new Error("not an IP address");
+    if (allow.has(ip)) throw new Error("this address is trusted or on the allowlist: remove it from there first");
+    const ttlMs = Math.min(Math.max(Math.trunc(Number(minutes)) || 60, 1), 10080) * 60000;
+    const t = now(), detail = String(note ?? "").replace(/[\r\n]/g, " ").slice(0, 120) || "blocked by operator";
+    unblock(ip, "replaced");
+    const { lastInsertRowid } = qInsertBlock.run(ip, "manual", detail, t, t + ttlMs, ttlMs, 1);
+    blocks.set(ip, { id: Number(lastInsertRowid), ip, rule: "manual", detail, createdAt: t, expiresAt: t + ttlMs, ttlMs, strikes: 1, vec: null });
+    released.delete(ip);
+    metrics.emit({ kind: "block", ip, rule: "manual", detail, ttlMs, strikes: 1, geo: locate(ip) });
+    onBlock(ip, ttlMs);
+    return { ip, expiresAt: t + ttlMs };
+  }
+
+  /** Never judge or block this address (or IPv4 range of at least 65,536 addresses). Unblocks it if it is blocked now. */
+  function trust(raw) {
+    const e = normalizeIp(String(raw ?? "").trim());
+    const cidr = /^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/.exec(e);
+    if (!(isIP(e) || (cidr && isIP(cidr[1]) && Number(cidr[2]) >= 16 && Number(cidr[2]) <= 32))) throw new Error("expected an IP address or an IPv4 range like 203.0.113.0/24 (at least /16)");
+    if (trustedList.length >= 200) throw new Error("too many trusted entries (200)");
+    if (!trustedList.includes(e)) setTrusted([...trustedList, e]);
+    for (const ip of [...blocks.keys()]) if (allow.has(ip)) unblock(ip, "manual");
+    return trustedList;
+  }
+  function untrust(raw) {
+    const e = normalizeIp(String(raw ?? "").trim());
+    if (!trustedList.includes(e)) return false;
+    setTrusted(trustedList.filter((x) => x !== e));
+    return true;
+  }
+
   return {
     state,
+    manualBlock, trust, untrust, trusted: () => [...trustedList],
     baselineSize: () => baseline.size,
     trackedIps: () => win.size,
     blocks: () => [...blocks.values()],

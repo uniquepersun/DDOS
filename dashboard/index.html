@@ -37,14 +37,58 @@
 
   <section class="card"><h2>Upstreams</h2><ul id="ups" class="plain"></ul>
     <p id="ml" class="sub"></p>
-    <ul id="sites" class="plain"></ul>
     <button id="reset" class="btn">Reset demo state</button></section>
+
+  <section class="card span2"><h2>Protected sites</h2>
+    <ul id="sites" class="plain"></ul>
+    <form id="addSite" class="row">
+      <input id="siteHost" placeholder="your domain, e.g. www.example.com" required autocomplete="off">
+      <input id="siteOrigin" placeholder="where the site lives, e.g. https://my-app.vercel.app" required autocomplete="off">
+      <button class="btn" id="siteAdd">Protect</button>
+    </form>
+    <p class="msg"><button type="button" id="useShieldHost" class="btn small">No domain? use the shield's own address</button></p>
+    <p id="siteMsg" class="msg" aria-live="polite"></p></section>
 
   <section class="card"><h2>Active blocks</h2>
     <div class="scroll"><table><thead><tr><th>IP</th><th>Where</th><th>Rule</th><th>Expires</th><th></th></tr></thead><tbody id="blocks"></tbody></table></div></section>
 
-  <section class="card span2"><h2>Incidents</h2>
+  <section class="card"><h2>Manual controls</h2>
+    <form id="blockForm" class="row">
+      <input id="blockIp" placeholder="IP to block, e.g. 203.0.113.9" required autocomplete="off">
+      <select id="blockFor" aria-label="Block for"><option value="60">1 hour</option><option value="1440">24 hours</option><option value="10080">7 days</option><option value="10">10 minutes</option></select>
+      <input id="blockNote" placeholder="note (optional)" maxlength="120" autocomplete="off">
+      <button class="btn">Block</button>
+    </form>
+    <h2 class="gap">Trusted: never judged or blocked</h2>
+    <ul id="trusted" class="plain"></ul>
+    <form id="trustForm" class="row"><input id="trustEntry" placeholder="IP or range, e.g. 203.0.113.0/24" required autocomplete="off"><button class="btn">Trust</button></form>
+    <p id="ctlMsg" class="msg" aria-live="polite"></p></section>
+
+  <section class="card"><h2>Traffic rules</h2>
+    <p class="msg" style="margin-top:0">Refuse requests for a path (prefix, any letter case), for everyone who is not trusted. Typical scanner targets: /wp-login.php, /.env, /admin.</p>
+    <ul id="pathRules" class="plain"></ul>
+    <form id="pathForm" class="row"><input id="pathEntry" placeholder="/wp-login.php" required autocomplete="off"><button class="btn">Block path</button></form>
+    <h2 class="gap">Refuse countries</h2>
+    <ul id="countryRules" class="plain"></ul>
+    <form id="countryForm" class="row"><input id="countryEntry" placeholder="country code, e.g. RU" maxlength="2" required autocomplete="off"><button class="btn">Block country</button></form>
+    <p id="geoNote" class="msg warn"></p>
+    <p id="ruleMsg" class="msg" aria-live="polite"></p></section>
+
+  <section class="card span2"><h2>Incidents <a class="btn small" href="report.html" style="float:right;text-decoration:none">Full report →</a></h2>
     <div class="scroll"><table><thead><tr><th>#</th><th>Rules</th><th>Peak rps</th><th>Detect</th><th>Recover</th></tr></thead><tbody id="incidents"></tbody></table></div></section>
+
+  <section class="card wide"><h2>Clients (last 15 min)</h2>
+    <div class="scroll"><table><thead><tr><th>Address</th><th>Where</th><th>Requests</th><th>Refused</th><th>Paths</th><th>Last seen</th><th>User agent</th><th></th></tr></thead><tbody id="clients"></tbody></table></div></section>
+
+  <section class="card wide"><h2>Traffic log <span class="legend" id="logCount"></span></h2>
+    <form id="logForm" class="row">
+      <input id="fIp" placeholder="IP" autocomplete="off"><input id="fPath" placeholder="path contains" autocomplete="off"><input id="fHost" placeholder="site" autocomplete="off">
+      <select id="fVerdict" aria-label="Verdict"><option value="">all requests</option><option value="refused">blocked or limited</option><option value="allow">allowed</option><option value="block">blocked</option><option value="limit">limited</option></select>
+      <button class="btn">Filter</button><button type="button" class="btn" id="fClear">Clear</button>
+      <label class="legend"><input type="checkbox" id="fLive" checked> live</label>
+    </form>
+    <div class="scroll tall"><table><thead><tr><th>Time</th><th>Address</th><th>Request</th><th>Status</th><th>Verdict</th><th>ms</th><th>User agent</th></tr></thead><tbody id="log"></tbody></table></div>
+    <button class="btn small" id="logMore">Load older</button> <span class="legend" id="logNote"></span></section>
 
   <section class="card wide"><h2>Live feed</h2><ul id="feed" class="feed"></ul></section>
 </main>

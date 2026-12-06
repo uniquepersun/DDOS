@@ -59,3 +59,9 @@ test("periodicSpike needs repetition: a ramp up from idle or one lone spike is n
   expect(periodicSpike(lone)).toBeNull();
   expect(periodicSpike(rhythm)?.lag).toBe(20);
 });
+
+test("compiled allowlist matches CIDRs above 128.0.0.0 too (a signed network used to never match)", async () => {
+  const { compileAllowlist } = await import("../shield/src/rules.js");
+  const m = compileAllowlist(["203.0.113.0/24", "10.0.0.0/8", "128.0.0.0/8"]);
+  expect([m("203.0.113.9"), m("10.1.2.3"), m("128.1.1.1"), m("203.0.114.9"), m("11.0.0.1")]).toEqual([true, true, true, false, false]);
+});

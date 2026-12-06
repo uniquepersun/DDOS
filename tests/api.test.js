@@ -84,3 +84,72 @@ test("raw client logs and exact detector limits are for operators only; the TLS 
     expect((await fetch(url("/api/allow?domain=other.test"))).status).toBe(404);
   } finally { api.stop(); }
 });
+
+import { createSites } from "../shield/src/sites.js";
+
+test("adding a site from the dashboard: probes the origin, reports a login wall, needs the token", async () => {
+  const origin = Bun.serve({ port: 0, fetch: (r) => (new URL(r.url).pathname === "/" && r.headers.get("x-test") ? new Response("no", { status: 200 }) : new Response("login", { status: 401 })) });
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const cfg = { ...config, dashboardPort: 0, dashboardToken: "tok", allowPrivateOrigins: true, publicHost: "shield.fly.dev" };
+  const sites = createSites({ cfg, log: () => {} });
+  const api = startApi({ cfg, db, metrics, detector, proxy: { upstreams: [] }, sites, log: () => {} });
+  const url = `http://127.0.0.1:${api.port}`;
+  try {
+    const body = JSON.stringify({ host: "shop.example.com", origins: [`http://127.0.0.1:${origin.port}`] });
+    expect((await fetch(url + "/api/sites", { method: "POST", body, headers: { "x-token": "wrong" } })).status).toBe(403);
+    const r = await (await fetch(url + "/api/sites", { method: "POST", body, headers: { "x-token": "tok" } })).json();
+    expect(r.host).toBe("shop.example.com");
+    expect(r.originStatus).toBe(401);
+    expect((await (await fetch(url + "/api/info")).json()).publicHost).toBe("shield.fly.dev");
+  } finally { api.stop(); sites.stop(); origin.stop(true); }
+});
+
+test("manual block and trusted endpoints need the token and refuse private addresses", async () => {
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const api = startApi({ cfg: { ...config, dashboardPort: 0, dashboardToken: "tok" }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  const call = (m, p, body, tok = "tok") => fetch(`http://127.0.0.1:${api.port}${p}`, { method: m, body: body && JSON.stringify(body), headers: { "x-token": tok } });
+  try {
+    expect((await call("POST", "/api/block", { ip: "203.0.113.5" }, "bad")).status).toBe(403);
+    expect((await call("POST", "/api/block", { ip: "203.0.113.5", minutes: 60 })).status).toBe(200);
+    expect(detector.isBlocked("203.0.113.5")).toBe(true);
+    expect((await call("POST", "/api/block", { ip: "10.0.0.1" })).status).toBe(400);
+    expect((await call("POST", "/api/block", { ip: "::ffff:127.0.0.1" })).status).toBe(400);
+    expect((await call("POST", "/api/block", { ip: "nonsense" })).status).toBe(400);
+    expect((await call("POST", "/api/trusted", { entry: "0.0.0.0/0" })).status).toBe(400);
+    expect((await call("POST", "/api/trusted", { entry: "203.0.113.5" })).status).toBe(200);
+    expect(detector.isBlocked("203.0.113.5")).toBe(false);
+    expect(await (await call("GET", "/api/trusted")).json()).toEqual(["203.0.113.5"]);
+    expect((await (await call("DELETE", "/api/trusted?entry=203.0.113.5")).json()).ok).toBe(true);
+  } finally { api.stop(); }
+});
+
+test("traffic log: filters, paging, clients summary; token required", async () => {
+  const db = openDb(":memory:");
+  const metrics = createMetrics();
+  const detector = createDetector({ cfg: config.detector, metrics, db });
+  const t = Date.now();
+  for (let i = 0; i < 5; i++) db.run("INSERT INTO requests (ts, ip, method, host, path, ua, status, latency_ms, verdict, rule) VALUES (?, '203.0.113.1', 'GET', 'a.example.com', '/login', 'bot', 403, 1, 'block', 'ip_rate')", [t - i]);
+  db.run("INSERT INTO requests (ts, ip, method, host, path, ua, status, latency_ms, verdict) VALUES (?, '198.51.100.2', 'GET', 'b.example.com', '/home', 'firefox', 200, 2, 'allow')", [t]);
+  detector.manualBlock("203.0.113.1", 5);
+  const api = startApi({ cfg: { ...config, dashboardPort: 0, dashboardToken: "tok" }, db, metrics, detector, proxy: { upstreams: [] }, log: () => {} });
+  const get = (p, tok = "tok") => fetch(`http://127.0.0.1:${api.port}${p}`, { headers: { "x-token": tok } }).then(async (r) => [r.status, await r.json()]);
+  try {
+    expect((await get("/api/requests", "no"))[0]).toBe(403);
+    expect((await get("/api/clients", "no"))[0]).toBe(403);
+    expect((await get("/api/requests"))[1].length).toBe(6);
+    expect((await get("/api/requests?ip=203.0.113.1"))[1].length).toBe(5);
+    expect((await get("/api/requests?verdict=refused"))[1].every((r) => r.verdict !== "allow")).toBe(true);
+    expect((await get("/api/requests?path=LOG&host=a.example.com"))[1].length).toBe(5);
+    const page1 = (await get("/api/requests?limit=4"))[1], page2 = (await get(`/api/requests?limit=4&before=${page1.at(-1).id}`))[1];
+    expect(page1.length + page2.length).toBe(6);
+    expect(new Set([...page1, ...page2].map((r) => r.id)).size).toBe(6);
+    expect((await get("/api/requests?ip=x' OR 1=1 --"))[1].length).toBe(0); // bound, not spliced
+    const clients = (await get("/api/clients"))[1];
+    expect(clients[0]).toMatchObject({ ip: "203.0.113.1", requests: 5, refused: 5, blocked: true });
+    expect(clients[1]).toMatchObject({ ip: "198.51.100.2", requests: 1, refused: 0, blocked: false });
+  } finally { api.stop(); }
+});

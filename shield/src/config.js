@@ -15,6 +15,7 @@ export const config = {
   modelPath: str("MODEL_PATH", "data/model.json"), // ML weights; hot-reloaded when ml/train.py rewrites it
   dashboardToken: str("DASHBOARD_TOKEN", ""), // if set, unblock/reset need header x-token
   retentionHours: num("RETENTION_HOURS", 24), // how long request/feature rows are kept
+  reportRetentionDays: num("REPORT_RETENTION_DAYS", 30), // how long incidents and their blocks are kept for the report page (request rows follow RETENTION_HOURS)
   geoDb: str("GEO_DB", ""), // geolocation database built by scripts/geo-download.js (e.g. data/geo/geo.bin); empty = fake demo cities. Costs ~100 MB RAM
   dbPath: str("DB_PATH", "data/shield.db"), // SQLite file
   logDir: str("LOG_DIR", "data/logs"), // JSON-lines logs with size rotation
@@ -27,6 +28,13 @@ export const config = {
   maxBodyBytes: num("MAX_BODY_BYTES", 1048576), // largest request body buffered and forwarded (larger gets 413)
   maxResponseBytes: num("MAX_RESPONSE_BYTES", 10485760), // largest origin response buffered (larger gets 502; keep downloads/video off the protected host)
   originSecret: str("ORIGIN_SECRET", ""), // if set, sent to origins as header X-Shield-Secret so they can refuse traffic that bypasses the shield
+  alertWebhookUrl: str("ALERT_WEBHOOK_URL", ""), // Slack / Discord / any JSON webhook that receives attack-started, attack-ended and anomaly messages (a secret: set it with `fly secrets set`)
+  alertName: str("ALERT_NAME", str("SERVER_CITY", "Bengaluru")), // label in the alert text; set it when several shields report to one channel
+  budgetEgressGb: num("BUDGET_EGRESS_GB", 0), // 0 = off. Monthly outbound data cap: at the cap the shield answers 503 and stops its own Fly machine (Fly has no spending limit of its own)
+  flyApiToken: str("FLY_API_TOKEN", ""), // lets the budget guard stop this machine: `fly tokens create deploy -a <app>`, set as a secret
+  flyAppName: str("FLY_APP_NAME", ""), // set by Fly on every machine
+  flyMachineId: str("FLY_MACHINE_ID", ""), // set by Fly on every machine
+  publicHost: str("PUBLIC_HOST", process.env.FLY_APP_NAME ? `${process.env.FLY_APP_NAME}.fly.dev` : ""), // the shield's public hostname, shown in the dashboard for DNS instructions (derived on Fly)
   peers: str("PEERS", "").split(",").map((x) => x.trim()).filter(Boolean), // other shield nodes' dashboard/API URLs (http://node-b:8000); sites and blocks are shared with them
   peerSyncMs: num("PEER_SYNC_MS", 3000), // how often to pull from peers
   originTimeoutMs: num("ORIGIN_TIMEOUT_MS", 10000), // give up on a slow origin after this

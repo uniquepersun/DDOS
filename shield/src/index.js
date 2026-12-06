@@ -8,6 +8,9 @@ import { createFirewall } from "./firewall.js";
 import { loadGeo } from "./geo.js";
 import { createSites } from "./sites.js";
 import { createPeers } from "./peers.js";
+import { createAlerts } from "./alerts.js";
+import { createBudget } from "./budget.js";
+import { createPolicy } from "./policy.js";
 import { startProxy } from "./proxy.js";
 import { startApi } from "./api.js";
 
@@ -30,17 +33,21 @@ const keepMs = config.retentionHours * 3600000;
 const purge = () => {
   const old = Date.now() - keepMs;
   for (const t of ["requests", "features"]) db.run(`DELETE FROM ${t} WHERE id IN (SELECT id FROM ${t} WHERE ts < ? LIMIT 20000)`, [old]); // chunked: a huge delete would stall the event loop
-  db.run("DELETE FROM blocks WHERE created_at < ?", [old]);
-  db.run("DELETE FROM incidents WHERE started_at < ? AND ended_at IS NOT NULL", [old]);
+  const oldReport = Date.now() - config.reportRetentionDays * 86400000; // incidents and blocks stay much longer than request rows: they are what the report shows
+  db.run("DELETE FROM blocks WHERE created_at < ?", [oldReport]);
+  db.run("DELETE FROM incidents WHERE started_at < ? AND ended_at IS NOT NULL", [oldReport]);
 };
 purge();
 setInterval(purge, 600000);
 setInterval(() => fw.flush(), 1000);
+const alerts = createAlerts({ cfg: config, metrics, log });
+const budget = createBudget({ db, cfg: config, log });
+const policy = createPolicy({ db });
 const sites = createSites({ db, cfg: config, log });
-const proxy = startProxy({ detector, metrics, writer, log, sites });
+const proxy = startProxy({ detector, metrics, writer, log, sites, budget, policy });
 const peers = createPeers({ cfg: config, sites, detector, log });
-const api = startApi({ cfg: config, db, metrics, detector, proxy, sites, peers, log, getMl: ml.info });
+const api = startApi({ cfg: config, db, metrics, detector, proxy, sites, peers, alerts, budget, policy, log, getMl: ml.info });
 
-const shutdown = () => { ml.save(); writer.close(); proxy.stop(); api.stop(); process.exit(0); };
+const shutdown = () => { budget.stop(); ml.save(); writer.close(); proxy.stop(); api.stop(); process.exit(0); };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown); // what systemd sends: without this the learned model and buffered rows are lost on every restart

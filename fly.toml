@@ -1,7 +1,7 @@
-# Deploy:  fly launch --no-deploy --copy-config   (then)   fly volumes create shield_data --size 1 --count 2   fly secrets set DASHBOARD_TOKEN=$(openssl rand -hex 24)   fly deploy --ha=false   (then)   fly scale count 2
+# Deploy:  fly launch --no-deploy --copy-config   (then)   fly volumes create shield_data --size 1 --count 1   fly secrets set DASHBOARD_TOKEN=$(openssl rand -hex 24)   fly deploy --ha=false   (then)
 # Two machines share sites, blocks and unblocks over Fly's private network (PEERS below); each keeps its own volume.
-app = "my-ddos-shield"        # pick a unique name
-primary_region = "bom"        # pick the region closest to your sites
+app = "abhay-ddos-shield"        # pick a unique name
+primary_region = "sin"        # egress costs $0.04/GB in Singapore, $0.02 in US/EU, $0.12 in India (Mumbai): pick for price
 
 [build]
 
@@ -9,15 +9,20 @@ primary_region = "bom"        # pick the region closest to your sites
   UPSTREAMS = ""                       # multi-site mode: no default backend, only registered sites are served
   TRUST_PRIVATE_PEERS = "1"            # the peer is Fly's proxy, on a private address
   CLIENT_IP_HEADER = "Fly-Client-IP"   # Fly puts the real client address here
-  SERVER_CITY = "Mumbai"
+  SERVER_CITY = "Singapore"
+  SERVER_LAT = "1.35"
+  SERVER_LNG = "103.82"
+  BUDGET_EGRESS_GB = "40"              # ~ $1.60 of egress at $0.04/GB; fixed cost ~ $2.34/month, total stays under $4.80. At the cap the shield stops itself
+  MAX_OPEN_CONNS = "2000"              # 256 MB of RAM
+  RETENTION_HOURS = "6"                # 1 GB volume
   DASHBOARD_HOST = "::"                # reachable by the other machine over the private network (never exposed publicly: only 8080 is in http_service)
-  PEERS = "http://my-ddos-shield.internal:8000"   # <app>.internal resolves to every machine; a node skips itself
+  PEERS = "http://abhay-ddos-shield.internal:8000"   # <app>.internal resolves to every machine; a node skips itself
 
 [http_service]
   internal_port = 8080                 # only the proxy port is public; the dashboard (:8000) is reached with `fly proxy 8000`
   force_https = true
   auto_stop_machines = "off"           # a protection layer must never be asleep
-  auto_start_machines = true
+  auto_start_machines = false          # a machine stopped by the budget guard must stay stopped
   min_machines_running = 1
 
   [[http_service.checks]]
@@ -33,4 +38,4 @@ primary_region = "bom"        # pick the region closest to your sites
 
 [[vm]]
   size = "shared-cpu-1x"
-  memory = "512mb"
+  memory = "256mb"

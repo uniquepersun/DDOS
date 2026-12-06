@@ -24,13 +24,24 @@ Facts above come from the Fly.io and Vercel documentation (custom domains and ce
 - **State:** each machine keeps its own SQLite file. Two machines stay in step through peer sync (sites, blocks, unblocks; see [high availability](high-availability.md)). Per-client request counts and learned baselines are per machine.
 - **Secrets:** `DASHBOARD_TOKEN` (protects the control API) and, optionally, `ORIGIN_SECRET`.
 
+## Cost and the budget guard (Fly.io)
+Fly has **no hard spending limit**: its Free plan gives $5 of usage a month, and above $5 the whole month is billed from the first cent. So the shield enforces its own cap. Prices from Fly's resource pricing page (check it before relying on them):
+
+| Item | Price | This setup |
+|---|---|---|
+| Machine `shared-cpu-1x`, 256 MB | $2.19/month | 1 machine (the shield uses about 50 MB) |
+| Volume | $0.15/GB/month | 1 GB |
+| Outbound data | $0.02/GB US/EU, $0.04/GB Singapore, $0.12/GB India | Singapore |
+| Shared IPv4, IPv6, first 10 certificates | free | |
+
+Fixed cost is about **$2.34/month**. `BUDGET_EGRESS_GB=40` allows at most ~$1.60 of egress, so the worst case stays under **$4.80**. The shield counts every byte it sends (saved on the volume, per UTC month). At the cap it answers `503` to everything and stops its own machine through the Fly API (`FLY_API_TOKEN`, an app-scoped deploy token the deploy script creates); `auto_start_machines = false` keeps it stopped. To resume: raise `BUDGET_EGRESS_GB` (`fly secrets`/`fly.toml`) or wait for the next month, then `fly machine start -a <app>`. Limits: it counts response bodies and headers, not TLS overhead (keep a few percent of margin), and a second machine would need its own budget (so this setup runs one; see [high availability](high-availability.md) for two).
+
 ## Deploy on Fly.io
 ```sh
 fly launch --no-deploy --copy-config      # uses the fly.toml in this repo; choose a unique app name
-fly volumes create shield_data --size 1 --count 2
+fly volumes create shield_data --size 1
 fly secrets set DASHBOARD_TOKEN=$(openssl rand -hex 24) ORIGIN_SECRET=$(openssl rand -hex 24)
-fly deploy --ha=false                     # first machine
-fly scale count 2                         # second machine for failover (see high-availability.md)
+fly deploy --ha=false                     # one machine (a second one doubles the cost)
 ```
 The dashboard and control API are not public. Reach them with `fly proxy 8000:8000` and open <http://localhost:8000>; the onboarding CLI uses the same tunnel (see [onboarding](onboarding.md)).
 
